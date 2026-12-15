@@ -6,10 +6,16 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     proxy: {
-      // Forward /api/v1/... to the backend (local development server in the API docs)
       '/api': {
-        target: 'http://localhost:5000',
-        changeOrigin: true
+        target: 'https://tinydepot.onrender.com',
+        changeOrigin: true,
+        secure: true,
+        cookieDomainRewrite: ''
+      },
+      '/ollama': {
+        target: 'http://localhost:11434',
+        changeOrigin: true,
+        rewrite: path => path.replace(/^\/ollama/, '')
       }
     }
   }

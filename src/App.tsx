@@ -4,23 +4,25 @@ import {
   ArrowUpFromLine, BarChart3, Bell, Boxes,
   Check, CircleDollarSign, Download, Layers, LayoutDashboard,
   LogIn, LogOut, Moon, Package, Pencil, Plus, Search, Settings,
-  Sparkles, Sun, Tags, Trash2, Truck, Users, X
+  Sparkles, Sun, Tags, Trash2, Truck, Users, Warehouse, X
 } from 'lucide-react'
-import { api, type ApiUser } from './services/api'
+import { api, API_USE_MOCK, type ApiInventory, type ApiUser, type ApiWarehouse } from './services/api'
+import AIAssistant from './components/AIAssistant'
 
 type Page =
   | 'Dashboard' | 'Items' | 'Categories' | 'Stock In'
-  | 'Stock Out' | 'Transfers' | 'Suppliers' | 'Reports'
+  | 'Stock Out' | 'Transfers' | 'Inventory' | 'Transaction History' | 'Warehouses' | 'Suppliers' | 'Reports'
   | 'AI Assistant' | 'Settings' | 'Upgrade'
 
 type Role = 'Admin' | 'Staff' | 'Warehouse Manager' | 'Business Manager'
 
 type Item = {
-  id: number
+  id: string | number
   name: string
   sku: string
   category: string
   subCategory?: string
+  subCategoryId?: string
   quantity: number
   minimum: number
   price: number
@@ -41,17 +43,17 @@ type SubCategory = {
 }
 
 type Transaction = {
-  id: number
-  itemId: number
+  id: string | number
+  itemId: string | number
   itemName: string
-  type: 'Stock In' | 'Stock Out' | 'Transfer'
+  type: string
   quantity: number
   date: string
   detail: string
 }
 
 type Supplier = {
-  id: number
+  id: string
   name: string
   contact: string
   email: string
@@ -79,22 +81,22 @@ const toAccount = (user: ApiUser): Account => ({
 })
 
 // ---------------------------------------------------------------------------
-// Role permissions (frontend only – the backend must enforce the same rules)
+// Role permissions (frontend only Ã¢â‚¬â€œ the backend must enforce the same rules)
 // ---------------------------------------------------------------------------
 const pageAccess: Record<Role, Page[]> = {
   Admin: [
     'Dashboard', 'Items', 'Categories', 'Stock In', 'Stock Out',
-    'Transfers', 'Suppliers', 'Reports', 'AI Assistant', 'Settings', 'Upgrade'
+    'Transfers', 'Inventory', 'Transaction History', 'Warehouses', 'Suppliers', 'Reports', 'AI Assistant', 'Settings', 'Upgrade'
   ],
   'Business Manager': [
-    'Dashboard', 'Items', 'Categories', 'Suppliers', 'Reports',
+    'Dashboard', 'Items', 'Categories', 'Inventory', 'Transaction History', 'Suppliers', 'Reports',
     'AI Assistant', 'Settings', 'Upgrade'
   ],
   'Warehouse Manager': [
     'Dashboard', 'Items', 'Categories', 'Stock In', 'Stock Out',
-    'Transfers', 'Suppliers', 'Settings'
+    'Transfers', 'Inventory', 'Transaction History', 'Warehouses', 'Suppliers', 'Settings'
   ],
-  Staff: ['Dashboard', 'Items', 'Stock In', 'Stock Out', 'Settings']
+  Staff: ['Dashboard', 'Items', 'Stock In', 'Stock Out', 'Transaction History', 'Settings']
 }
 
 const permissions: Record<Role, {
@@ -118,6 +120,34 @@ const readStore = <T,>(key: string, fallback: T): T => {
   }
 }
 
+const currencies = [
+  { code: 'TRY', name: 'Turkish Lira' },
+  { code: 'USD', name: 'US Dollar' },
+  { code: 'EUR', name: 'Euro' },
+  { code: 'GBP', name: 'British Pound' },
+  { code: 'SAR', name: 'Saudi Riyal' },
+  { code: 'AED', name: 'UAE Dirham' },
+  { code: 'EGP', name: 'Egyptian Pound' },
+  { code: 'CAD', name: 'Canadian Dollar' },
+  { code: 'AUD', name: 'Australian Dollar' },
+  { code: 'CHF', name: 'Swiss Franc' },
+  { code: 'JPY', name: 'Japanese Yen' },
+  { code: 'INR', name: 'Indian Rupee' }
+]
+
+const BASE_CURRENCY = 'TRY'
+
+// Approximate fallback rates, replaced when live rates are downloaded.
+const defaultRates: Record<string, number> = {
+  USD: 1, TRY: 42, EUR: 0.92, GBP: 0.78,
+  SAR: 3.75, AED: 3.6725, EGP: 50,
+  CAD: 1.39, AUD: 1.53, CHF: 0.88,
+  JPY: 150, INR: 86
+}
+
+const roundCurrency = (value: number) =>
+  Math.round(value * 100) / 100
+
 const money = (amount: number, currency: string) =>
   new Intl.NumberFormat('en-US', {
     style: 'currency',
@@ -139,10 +169,13 @@ const initialItems: Item[] = [
 const navigation: { name: Page; icon: typeof LayoutDashboard }[] = [
   { name: 'Dashboard', icon: LayoutDashboard },
   { name: 'Items', icon: Package },
+  { name: 'Inventory', icon: Boxes },
+  { name: 'Transaction History', icon: Activity },
   { name: 'Categories', icon: Tags },
   { name: 'Stock In', icon: ArrowDownToLine },
   { name: 'Stock Out', icon: ArrowUpFromLine },
   { name: 'Transfers', icon: ArrowLeftRight },
+  { name: 'Warehouses', icon: Warehouse },
   { name: 'Suppliers', icon: Truck },
   { name: 'Reports', icon: BarChart3 },
   { name: 'AI Assistant', icon: Sparkles },
@@ -181,17 +214,31 @@ function App() {
   const [transactions, setTransactions] = useState<Transaction[]>(() =>
     readStore('transactions', [])
   )
+  const [transactionSearch, setTransactionSearch] = useState('')
+  const [transactionTypeFilter, setTransactionTypeFilter] = useState('All')
+  const [transactionSort, setTransactionSort] = useState('newest')
   const [suppliers, setSuppliers] = useState<Supplier[]>(() =>
     readStore('suppliers', [])
   )
+  const [warehouses, setWarehouses] = useState<ApiWarehouse[]>([])
+  const [inventoryRecords, setInventoryRecords] = useState<ApiInventory[]>([])
+  const [inventoryLoading, setInventoryLoading] = useState(false)
+  const [warehouseForm, setWarehouseForm] = useState({
+    name: '', address: '', phone: ''
+  })
+  const [editingWarehouse, setEditingWarehouse] = useState<string | null>(null)
+  const [showWarehouseForm, setShowWarehouseForm] = useState(false)
   const [categories, setCategories] = useState<Category[]>([])
   const [subCategories, setSubCategories] = useState<SubCategory[]>([])
   const [dark, setDark] = useState(() => readStore('dark', false))
   const [search, setSearch] = useState('')
   const [toast, setToast] = useState('')
   const [showNotifications, setShowNotifications] = useState(false)
+  const [notificationStatus, setNotificationStatus] = useState<
+    Record<string, { read: string[]; dismissed: string[] }>
+  >(() => readStore('notification-status', {}))
   const [showItemForm, setShowItemForm] = useState(false)
-  const [editing, setEditing] = useState<number | null>(null)
+  const [editing, setEditing] = useState<string | number | null>(null)
   const [selectedItem, setSelectedItem] = useState('')
   const [movementQuantity, setMovementQuantity] = useState('1')
   const [movementDetail, setMovementDetail] = useState('')
@@ -206,6 +253,13 @@ function App() {
   const [currency, setCurrency] = useState(() =>
     readStore('currency', 'TRY')
   )
+  const [rates, setRates] = useState<Record<string, number>>(() => ({
+    ...defaultRates,
+    ...readStore<Record<string, number>>('rates', {})
+  }))
+  const [ratesAt, setRatesAt] = useState<number>(() =>
+    readStore('rates-at', 0)
+  )
   const [storeName, setStoreName] = useState(() =>
     readStore('store-name', 'TinyDepot Store')
   )
@@ -216,6 +270,48 @@ function App() {
 
   const role: Role = currentUser?.role ?? 'Staff'
   const can = permissions[role]
+  const canManageWarehouses = role === 'Admin' || role === 'Warehouse Manager'
+
+  // Rates are units of currency per USD.
+  // Product prices are always stored in TRY.
+  const factor = (rates[currency] ?? 1) / (rates[BASE_CURRENCY] ?? 42)
+
+  const refreshRates = async (silent = false) => {
+    try {
+      const response = await fetch('https://open.er-api.com/v6/latest/USD')
+      if (!response.ok) throw new Error('Exchange rate request failed')
+
+      const data = await response.json()
+      if (data?.result !== 'success' || !data.rates) {
+        throw new Error('Invalid exchange rate response')
+      }
+
+      const updated: Record<string, number> = { ...defaultRates }
+
+      for (const entry of currencies) {
+        const rate = data.rates[entry.code]
+        if (typeof rate === 'number' && rate > 0) {
+          updated[entry.code] = rate
+        }
+      }
+
+      setRates(updated)
+      setRatesAt(Date.now())
+
+      if (!silent) notify('Exchange rates updated successfully.')
+    } catch {
+      if (!silent) notify('Could not update exchange rates. Using saved rates.')
+    }
+  }
+
+  // Role-based dashboard
+  const showMoney = role === 'Admin' || role === 'Business Manager'
+  const dashboardText: Record<Role, { title: string; note: string }> = {
+    Admin: { title: 'Dashboard Overview', note: 'Here is what is happening with your inventory today.' },
+    'Business Manager': { title: 'Business Overview', note: 'Track the value and profitability of your inventory.' },
+    'Warehouse Manager': { title: 'Warehouse Overview', note: 'Monitor stock levels and recent movements.' },
+    Staff: { title: 'Daily Tasks', note: 'Check low stock and record stock movements.' }
+  }
   const allowedPages = pageAccess[role]
   const visibleNavigation = navigation.filter(entry =>
     allowedPages.includes(entry.name)
@@ -226,6 +322,13 @@ function App() {
   useEffect(() => {
     localStorage.setItem('tinydepot-items', JSON.stringify(items))
   }, [items])
+
+  useEffect(() => {
+    localStorage.setItem(
+      'tinydepot-notification-status',
+      JSON.stringify(notificationStatus)
+    )
+  }, [notificationStatus])
 
   useEffect(() => {
     localStorage.setItem('tinydepot-transactions', JSON.stringify(transactions))
@@ -243,6 +346,18 @@ function App() {
   useEffect(() => {
     localStorage.setItem('tinydepot-currency', JSON.stringify(currency))
   }, [currency])
+
+  useEffect(() => {
+    localStorage.setItem('tinydepot-rates', JSON.stringify(rates))
+    localStorage.setItem('tinydepot-rates-at', JSON.stringify(ratesAt))
+  }, [rates, ratesAt])
+
+  useEffect(() => {
+    if (Date.now() - ratesAt > 24 * 60 * 60 * 1000) {
+      void refreshRates(true)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   useEffect(() => {
     localStorage.setItem('tinydepot-store-name', JSON.stringify(storeName))
@@ -265,29 +380,155 @@ function App() {
   const apiMessage = (error: unknown, fallback: string) =>
     error instanceof Error ? error.message : fallback
 
-  // Load categories and subcategories from the backend
+  // Load categories, subcategories and products from the backend.
   const loadCatalog = async () => {
     try {
       const [categoryList, subCategoryList] = await Promise.all([
         api.getCategories(),
         api.getSubCategories()
       ])
+
       setCategories(categoryList.map(entry => ({
-        id: entry.id, name: entry.name, description: entry.description ?? ''
+        id: entry.id,
+        name: entry.name,
+        description: entry.description ?? ''
       })))
+
       setSubCategories(subCategoryList.map(entry => ({
         id: entry.id,
         categoryId: entry.categoryId,
         name: entry.name,
         description: entry.description ?? ''
       })))
+
+      // Keep the existing sample inventory in demo mode.
+      if (!API_USE_MOCK) {
+        const existingItems = new Map(
+          items.map(item => [String(item.id), item])
+        )
+
+        const productGroups = await Promise.all(
+          subCategoryList.map(subcategory =>
+            api.getProducts(subcategory.id)
+          )
+        )
+
+        const products = productGroups.flat()
+        const uniqueProducts = Array.from(
+          new Map(products.map(product => [product.id, product])).values()
+        )
+
+        const backendItems: Item[] = uniqueProducts.map(product => {
+          const subcategory = subCategoryList.find(
+            entry => entry.id === product.subCategoryId
+          )
+          const category = categoryList.find(
+            entry => entry.id === subcategory?.categoryId
+          )
+          const local = existingItems.get(product.id)
+
+          return {
+            id: product.id,
+            name: product.name,
+            sku: product.barcode,
+            category: category?.name ?? 'Uncategorised',
+            subCategory: subcategory?.name ?? '',
+            subCategoryId: product.subCategoryId,
+            quantity: local?.quantity ?? 0,
+            minimum: local?.minimum ?? 5,
+            price: product.price ?? local?.price ?? 0,
+            cost: local?.cost ?? 0
+          }
+        })
+
+        setItems(backendItems)
+      }
     } catch (error) {
-      notify(apiMessage(error, 'Could not load categories.'))
+      notify(apiMessage(error, 'Could not load catalogue.'))
     }
   }
 
+  const loadWarehouses = async () => {
+    try {
+      const warehouseList = await api.getWarehouses()
+      setWarehouses(warehouseList)
+    } catch (error) {
+      notify(apiMessage(error, 'Could not load warehouses.'))
+    }
+  }
+
+  const loadInventory = async () => {
+    setInventoryLoading(true)
+
+    try {
+      const records = await api.getInventories()
+      setInventoryRecords(records)
+    } catch (error) {
+      notify(apiMessage(error, 'Could not load inventory records.'))
+    } finally {
+      setInventoryLoading(false)
+    }
+  }
+  const loadSuppliers = async () => {
+    try {
+      const supplierList = await api.getSuppliers()
+
+      setSuppliers(supplierList.map(supplier => ({
+        id: supplier.id,
+        name: supplier.name,
+        contact: supplier.phone ?? '',
+        email: supplier.email ?? ''
+      })))
+    } catch (error) {
+      notify(apiMessage(error, 'Could not load suppliers.'))
+    }
+  }
+
+  // Load transaction history from the backend (read-only).
+  const loadTransactions = async () => {
+    if (API_USE_MOCK) return
+
+    try {
+      const transactionList = await api.getInventoryTransactions()
+
+      const backendTransactions: Transaction[] = transactionList.map(transaction => {
+        const rawType = transaction.transactionType.toUpperCase()
+
+        const type =
+          rawType === 'STOCK_IN' ? 'Stock In' :
+          rawType === 'STOCK_OUT' ? 'Stock Out' :
+          rawType === 'TRANSFER' ? 'Transfer' :
+          transaction.transactionType || 'Unknown'
+
+        return {
+          id: transaction.id,
+          itemId: transaction.inventory?.product?.id
+            ?? transaction.inventory?.id
+            ?? '',
+          itemName: transaction.inventory?.product?.name ?? 'Unknown item',
+          type,
+          quantity: transaction.quantity,
+          date: transaction.createdAt
+            ? new Date(transaction.createdAt).toLocaleString()
+            : 'â€”',
+          detail: transaction.inventory?.warehouse?.name
+            ? `Warehouse: ${transaction.inventory.warehouse.name}`
+            : 'Backend transaction'
+        }
+      })
+
+      setTransactions(backendTransactions)
+    } catch (error) {
+      notify(apiMessage(error, 'Could not load transaction history.'))
+    }
+  }
   useEffect(() => {
-    if (currentUser) loadCatalog()
+    if (currentUser) {
+      loadCatalog()
+      loadInventory()
+      loadSuppliers()
+      loadTransactions()
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUser?.email])
 
@@ -300,7 +541,7 @@ function App() {
     const parts = authName.trim().split(/\s+/)
     const firstName = parts[0] ?? ''
     const lastName = parts.slice(1).join(' ')
-    const email = authEmail.trim().toLowerCase()
+    const email = authEmail.trim()
 
     if (!firstName || !lastName || !email || !authPassword || !confirmPassword) {
       setAuthError('Please complete all fields, including your first and last name.')
@@ -333,18 +574,45 @@ function App() {
 
   const handleSignIn = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+
     setAuthError('')
     setAuthSuccess('')
 
+    const email = authEmail.trim()
+    const password = authPassword
+
+    if (!email || !password) {
+      setAuthError('Please enter your email address and password.')
+      return
+    }
+
+    console.info('[TinyDepot] Sign-in form submitted.')
+
     try {
-      await api.login(authEmail.trim().toLowerCase(), authPassword)
+      console.info('[TinyDepot] Sending login request...')
+
+      await api.login(email, password)
+
+      console.info('[TinyDepot] Login request successful.')
+
       const user = await api.me()
+
+      console.info('[TinyDepot] User information retrieved.')
+
       setCurrentUser(toAccount(user))
       setPage('Dashboard')
       setAuthEmail('')
       setAuthPassword('')
+      setAuthError('')
     } catch (error) {
-      setAuthError(apiMessage(error, 'Incorrect email or password. Please try again.'))
+      console.error('[TinyDepot] Sign-in error:', error)
+
+      const message =
+        error instanceof Error
+          ? error.message
+          : 'An unexpected error occurred during sign in.'
+
+      setAuthError(message)
     }
   }
 
@@ -365,6 +633,90 @@ function App() {
 
   // Inventory calculations
   const lowItems = items.filter(item => item.quantity <= item.minimum)
+
+  // Keep notification history separate for each signed-in account.
+  const notificationKey = currentUser?.email.toLowerCase() ?? ''
+  const emptyNotificationStatus = { read: [], dismissed: [] }
+  const currentNotificationStatus = notificationKey
+    ? notificationStatus[notificationKey] ?? emptyNotificationStatus
+    : emptyNotificationStatus
+
+  const visibleNotifications = lowItems.filter(item =>
+    !currentNotificationStatus.dismissed.includes(String(item.id))
+  )
+
+  const unreadNotificationCount = visibleNotifications.filter(item =>
+    !currentNotificationStatus.read.includes(String(item.id))
+  ).length
+
+  // Remove old notification states when products are no longer low on stock.
+  useEffect(() => {
+    if (!notificationKey) return
+
+    const activeIds = new Set(lowItems.map(item => String(item.id)))
+
+    setNotificationStatus(previous => {
+      const current = previous[notificationKey]
+      if (!current) return previous
+
+      const read = current.read.filter(id => activeIds.has(id))
+      const dismissed = current.dismissed.filter(id => activeIds.has(id))
+
+      if (
+        read.length === current.read.length &&
+        dismissed.length === current.dismissed.length
+      ) {
+        return previous
+      }
+
+      return {
+        ...previous,
+        [notificationKey]: { read, dismissed }
+      }
+    })
+  }, [notificationKey, items])
+
+  const markAllNotificationsRead = () => {
+    if (!notificationKey) return
+
+    setNotificationStatus(previous => {
+      const current = previous[notificationKey] ?? emptyNotificationStatus
+
+      return {
+        ...previous,
+        [notificationKey]: {
+          ...current,
+          read: [
+            ...new Set([
+              ...current.read,
+              ...visibleNotifications.map(item => String(item.id))
+            ])
+          ]
+        }
+      }
+    })
+  }
+
+  const clearAllNotifications = () => {
+    if (!notificationKey) return
+
+    setNotificationStatus(previous => {
+      const current = previous[notificationKey] ?? emptyNotificationStatus
+
+      return {
+        ...previous,
+        [notificationKey]: {
+          ...current,
+          dismissed: [
+            ...new Set([
+              ...current.dismissed,
+              ...lowItems.map(item => String(item.id))
+            ])
+          ]
+        }
+      }
+    })
+  }
   const totalUnits = items.reduce((sum, item) => sum + item.quantity, 0)
   const inventoryValue = items.reduce(
     (sum, item) => sum + item.quantity * item.cost, 0
@@ -425,18 +777,61 @@ function App() {
       subCategory: item.subCategory ?? '',
       quantity: String(item.quantity),
       minimum: String(item.minimum),
-      price: String(item.price),
-      cost: String(item.cost)
+      price: String(roundCurrency(item.price * factor)),
+      cost: String(roundCurrency(item.cost * factor))
     })
     setShowItemForm(true)
   }
 
-  const saveItem = (event: FormEvent<HTMLFormElement>) => {
+  const saveItem = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
 
     if (!itemForm.name.trim() || !itemForm.sku.trim()) {
       notify('Please enter an item name and SKU.')
       return
+    }
+
+    if (!API_USE_MOCK && role !== 'Admin') {
+      notify('The backend only allows Admin users to manage products.')
+      return
+    }
+
+    const original = editing !== null
+      ? items.find(item => String(item.id) === String(editing))
+      : undefined
+
+    const selectedCategory = categories.find(
+      entry => entry.name === itemForm.category
+    )
+
+    const selectedSubcategory = subCategories.find(
+      entry =>
+        entry.name === itemForm.subCategory &&
+        entry.categoryId === selectedCategory?.id
+    )
+
+    if (!API_USE_MOCK && !selectedSubcategory) {
+      notify('Select a valid subcategory before saving this product.')
+      return
+    }
+
+    if (
+      !API_USE_MOCK &&
+      original &&
+      original.subCategoryId !== selectedSubcategory?.id
+    ) {
+      notify('The current API does not support moving a product to another subcategory.')
+      return
+    }
+
+    const toBaseCurrency = (value: string, originalValue?: number) => {
+      if (
+        originalValue !== undefined &&
+        Number(value) === roundCurrency(originalValue * factor)
+      ) {
+        return originalValue
+      }
+      return Number(value) / factor
     }
 
     const savedItem: Item = {
@@ -445,15 +840,42 @@ function App() {
       sku: itemForm.sku.trim(),
       category: itemForm.category,
       subCategory: itemForm.subCategory,
+      subCategoryId: selectedSubcategory?.id ?? original?.subCategoryId,
       quantity: Math.max(0, Number(itemForm.quantity)),
       minimum: Math.max(0, Number(itemForm.minimum)),
-      price: Math.max(0, Number(itemForm.price)),
-      cost: Math.max(0, Number(itemForm.cost))
+      price: Math.max(0, toBaseCurrency(itemForm.price, original?.price)),
+      cost: Math.max(0, toBaseCurrency(itemForm.cost, original?.cost))
+    }
+
+    if (!API_USE_MOCK) {
+      try {
+        if (editing !== null) {
+          const product = await api.updateProduct(String(editing), {
+            name: savedItem.name,
+            barcode: savedItem.sku,
+            price: savedItem.price
+          })
+          savedItem.id = product.id
+        } else {
+          const product = await api.addProduct(selectedSubcategory!.id, {
+            name: savedItem.name,
+            barcode: savedItem.sku,
+            price: savedItem.price
+          })
+          savedItem.id = product.id
+          savedItem.subCategoryId = product.subCategoryId
+        }
+      } catch (error) {
+        notify(apiMessage(error, 'Could not save product to the backend.'))
+        return
+      }
     }
 
     if (editing !== null) {
       setItems(previous =>
-        previous.map(item => item.id === editing ? savedItem : item)
+        previous.map(item =>
+          String(item.id) === String(editing) ? savedItem : item
+        )
       )
       notify('Item updated successfully.')
     } else {
@@ -464,23 +886,36 @@ function App() {
     resetItemForm()
   }
 
-  const deleteItem = (id: number) => {
-    if (!can.deleteItems) {
-      notify('Only an Admin can delete items.')
+  const deleteItem = async (id: string | number) => {
+    if (!can.deleteItems || (!API_USE_MOCK && role !== 'Admin')) {
+      notify('Only an Admin can delete products.')
       return
     }
+
     if (!window.confirm('Are you sure you want to delete this item?')) return
-    setItems(previous => previous.filter(item => item.id !== id))
+
+    if (!API_USE_MOCK) {
+      try {
+        await api.deleteProduct(String(id))
+      } catch (error) {
+        notify(apiMessage(error, 'Could not delete product from the backend.'))
+        return
+      }
+    }
+
+    setItems(previous =>
+      previous.filter(item => String(item.id) !== String(id))
+    )
     notify('Item deleted.')
   }
 
   const recordMovement = (
     event: FormEvent<HTMLFormElement>,
-    type: 'Stock In' | 'Stock Out' | 'Transfer'
+    type: string
   ) => {
     event.preventDefault()
 
-    const item = items.find(entry => entry.id === Number(selectedItem))
+    const item = items.find(entry => String(entry.id) === selectedItem)
     const quantity = Number(movementQuantity)
 
     if (!item) {
@@ -499,7 +934,7 @@ function App() {
     }
 
     setItems(previous => previous.map(entry => {
-      if (entry.id !== item.id) return entry
+      if (String(entry.id) !== String(item.id)) return entry
       return {
         ...entry,
         quantity: type === 'Stock In'
@@ -642,6 +1077,78 @@ function App() {
     }
   }
 
+  // Warehouses
+  const resetWarehouseForm = () => {
+    setWarehouseForm({ name: '', address: '', phone: '' })
+    setEditingWarehouse(null)
+    setShowWarehouseForm(false)
+  }
+
+  const openWarehouseEdit = (warehouse: ApiWarehouse) => {
+    setWarehouseForm({
+      name: warehouse.name,
+      address: warehouse.address,
+      phone: warehouse.phone ?? ''
+    })
+    setEditingWarehouse(warehouse.id)
+    setShowWarehouseForm(true)
+  }
+
+  const saveWarehouse = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+
+    const body = {
+      name: warehouseForm.name.trim(),
+      address: warehouseForm.address.trim(),
+      phone: warehouseForm.phone.trim()
+    }
+
+    if (!body.name || !body.address) {
+      notify('Please enter the warehouse name and address.')
+      return
+    }
+
+    try {
+      if (editingWarehouse) {
+        const updated = await api.updateWarehouse(editingWarehouse, body)
+
+        setWarehouses(previous =>
+          previous.map(warehouse =>
+            warehouse.id === editingWarehouse ? updated : warehouse
+          )
+        )
+
+        notify('Warehouse updated successfully.')
+      } else {
+        const created = await api.addWarehouse(body)
+        setWarehouses(previous => [...previous, created])
+        notify('Warehouse added successfully.')
+      }
+
+      resetWarehouseForm()
+    } catch (error) {
+      notify(apiMessage(error, 'Could not save the warehouse.'))
+    }
+  }
+
+  const deleteWarehouse = async (warehouse: ApiWarehouse) => {
+    const confirmed = window.confirm(
+      `Are you sure you want to delete "${warehouse.name}"?`
+    )
+
+    if (!confirmed) return
+
+    try {
+      await api.deleteWarehouse(warehouse.id)
+      setWarehouses(previous =>
+        previous.filter(entry => entry.id !== warehouse.id)
+      )
+      notify('Warehouse deleted successfully.')
+    } catch (error) {
+      notify(apiMessage(error, 'Could not delete the warehouse.'))
+    }
+  }
+
   // Suppliers
   const addSupplier = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -652,7 +1159,7 @@ function App() {
     }
 
     setSuppliers(previous => [...previous, {
-      id: Date.now(),
+      id: String(Date.now()),
       name: supplierForm.name.trim(),
       contact: supplierForm.contact.trim(),
       email: supplierForm.email.trim()
@@ -662,7 +1169,7 @@ function App() {
     notify('Supplier added successfully.')
   }
 
-  const deleteSupplier = (id: number) => {
+  const deleteSupplier = (id: string) => {
     setSuppliers(previous => previous.filter(supplier => supplier.id !== id))
     notify('Supplier deleted.')
   }
@@ -683,19 +1190,21 @@ function App() {
 
   const exportCSV = () => {
     downloadCSV([
-      ['Name', 'SKU', 'Category', 'Subcategory', 'Quantity', 'Minimum Stock', 'Selling Price', 'Cost'],
+      ['Name', 'SKU', 'Category', 'Subcategory', 'Quantity', 'Minimum Stock', 'Selling Price (' + currency + ')', 'Cost (' + currency + ')'],
       ...items.map(item => [
         item.name, item.sku, item.category, item.subCategory ?? '',
-        item.quantity, item.minimum, item.price, item.cost
+        item.quantity, item.minimum,
+        roundCurrency(item.price * factor),
+        roundCurrency(item.cost * factor)
       ])
     ], 'tinydepot-inventory.csv')
     notify('Inventory CSV exported.')
   }
 
-  const exportTransactions = () => {
+  const exportTransactions = (rows: Transaction[] = transactions) => {
     downloadCSV([
       ['Date', 'Item', 'Type', 'Quantity', 'Details'],
-      ...transactions.map(transaction => [
+      ...rows.map(transaction => [
         transaction.date, transaction.itemName,
         transaction.type, transaction.quantity, transaction.detail
       ])
@@ -796,9 +1305,9 @@ function App() {
                   </td>
                   <td className="px-5 py-4">{item.sku}</td>
                   <td className="px-5 py-4">{item.category}</td>
-                  <td className="px-5 py-4">{item.subCategory || '—'}</td>
+                  <td className="px-5 py-4">{item.subCategory || 'Ã¢â‚¬â€'}</td>
                   <td className="px-5 py-4 font-semibold">{item.quantity}</td>
-                  <td className="px-5 py-4">{money(item.price, currency)}</td>
+                  <td className="px-5 py-4">{money((item.price) * factor, currency)}</td>
                   <td className="px-5 py-4">
                     {item.quantity === 0 ? (
                       <span className="rounded-full bg-red-100 px-2.5 py-1 text-xs font-semibold text-red-700">Out of stock</span>
@@ -840,7 +1349,7 @@ function App() {
     )
   }
 
-  function MovementForm({ type }: { type: 'Stock In' | 'Stock Out' | 'Transfer' }) {
+  function MovementForm({ type }: { type: string }) {
     return (
       <div className={`${card} max-w-2xl`}>
         <h3 className={heading}>Record {type}</h3>
@@ -857,7 +1366,7 @@ function App() {
               <option value="">Choose an item</option>
               {items.map(item => (
                 <option key={item.id} value={item.id}>
-                  {item.name} — Available: {item.quantity}
+                  {item.name} Ã¢â‚¬â€ Available: {item.quantity}
                 </option>
               ))}
             </select>
@@ -891,6 +1400,32 @@ function App() {
   }
 
   function TransactionsTable() {
+    const filteredTransactions = transactions
+      .filter(transaction => {
+        const query = transactionSearch.trim().toLowerCase()
+        const matchesSearch = !query ||
+          transaction.itemName.toLowerCase().includes(query) ||
+          transaction.type.toLowerCase().includes(query) ||
+          transaction.detail.toLowerCase().includes(query)
+
+        const matchesType =
+          transactionTypeFilter === 'All' ||
+          transaction.type === transactionTypeFilter
+
+        return matchesSearch && matchesType
+      })
+      .sort((a, b) => {
+        const dateA = new Date(a.date).getTime()
+        const dateB = new Date(b.date).getTime()
+
+        const safeA = Number.isNaN(dateA) ? 0 : dateA
+        const safeB = Number.isNaN(dateB) ? 0 : dateB
+
+        return transactionSort === 'newest'
+          ? safeB - safeA
+          : safeA - safeB
+      })
+
     return (
       <div className={`${card} overflow-hidden p-0`}>
         <div className="flex items-center justify-between border-b border-slate-100 p-5 dark:border-slate-800">
@@ -898,9 +1433,39 @@ function App() {
             <h3 className={heading}>Recent Transactions</h3>
             <p className={muted}>Your latest inventory movements.</p>
           </div>
-          <button onClick={exportTransactions} className={buttonSecondary}>
+          <button onClick={() => exportTransactions(filteredTransactions)} className={buttonSecondary}>
             <Download size={16} /> Export
           </button>
+        </div>
+        <div className="grid gap-3 border-b border-slate-100 p-5 dark:border-slate-800 sm:grid-cols-3">
+          <input
+            type="search"
+            className={inputClass}
+            placeholder="Search product, type or details..."
+            value={transactionSearch}
+            onChange={event => setTransactionSearch(event.target.value)}
+          />
+          <select
+            className={inputClass}
+            value={transactionTypeFilter}
+            onChange={event => setTransactionTypeFilter(event.target.value)}
+          >
+            <option value="All">All transaction types</option>
+            <option value="Stock In">Stock In</option>
+            <option value="Stock Out">Stock Out</option>
+            <option value="Transfer">Transfer</option>
+          </select>
+          <select
+            className={inputClass}
+            value={transactionSort}
+            onChange={event => setTransactionSort(event.target.value)}
+          >
+            <option value="newest">Newest first</option>
+            <option value="oldest">Oldest first</option>
+          </select>
+        </div>
+        <div className="px-5 py-3 text-xs text-slate-500 dark:text-slate-400">
+          Showing {filteredTransactions.length} of {transactions.length} transactions
         </div>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[600px] text-left text-sm">
@@ -914,7 +1479,7 @@ function App() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {transactions.map(transaction => (
+              {filteredTransactions.map(transaction => (
                 <tr key={transaction.id} className="text-slate-700 dark:text-slate-300">
                   <td className="px-5 py-4">{transaction.date}</td>
                   <td className="px-5 py-4 font-medium">{transaction.itemName}</td>
@@ -923,8 +1488,14 @@ function App() {
                   <td className="px-5 py-4">{transaction.detail}</td>
                 </tr>
               ))}
-              {transactions.length === 0 && (
-                <tr><td colSpan={5} className="px-5 py-10 text-center text-slate-500">No transactions recorded yet.</td></tr>
+              {filteredTransactions.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="px-5 py-10 text-center text-slate-500">
+                    {transactions.length === 0
+                      ? 'No transactions recorded yet.'
+                      : 'No transactions match your search or filters.'}
+                  </td>
+                </tr>
               )}
             </tbody>
           </table>
@@ -942,36 +1513,38 @@ function App() {
         return (
           <div className="space-y-6">
             <div>
-              <h2 className="text-2xl font-bold text-slate-900 dark:text-white">Dashboard Overview</h2>
-              <p className={muted}>Here is what is happening with your inventory today.</p>
+              <h2 className="text-2xl font-bold text-slate-900 dark:text-white">{dashboardText[role].title}</h2>
+              <p className={muted}>{dashboardText[role].note}</p>
             </div>
 
             <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-              {Stat({ title: 'Total Items', value: String(items.length), icon: Package, color: 'bg-blue-100 text-blue-700', note: 'Different products in inventory' })}
-              {Stat({ title: 'Total Stock Units', value: String(totalUnits), icon: Boxes, color: 'bg-indigo-100 text-indigo-700', note: 'Units currently available' })}
+              {role !== 'Staff' && Stat({ title: 'Total Items', value: String(items.length), icon: Package, color: 'bg-blue-100 text-blue-700', note: 'Different products in inventory' })}
+              {role !== 'Business Manager' && Stat({ title: 'Total Stock Units', value: String(totalUnits), icon: Boxes, color: 'bg-indigo-100 text-indigo-700', note: 'Units currently available' })}
               {Stat({ title: 'Low Stock Items', value: String(lowItems.length), icon: AlertTriangle, color: 'bg-amber-100 text-amber-700', note: 'Items requiring attention' })}
-              {Stat({ title: 'Inventory Value', value: money(inventoryValue, currency), icon: CircleDollarSign, color: 'bg-green-100 text-green-700', note: 'Based on item purchase costs' })}
+              {showMoney && Stat({ title: 'Inventory Value', value: money((inventoryValue) * factor, currency), icon: CircleDollarSign, color: 'bg-green-100 text-green-700', note: 'Based on item purchase costs' })}
             </div>
 
             <div className="grid gap-4 lg:grid-cols-2">
+              {showMoney && (
               <div className={card}>
                 <h3 className={heading}>Profit / Loss Overview</h3>
                 <p className={`${muted} mt-1`}>Based on recorded stock-out transactions.</p>
                 <p className={`mt-5 text-3xl font-bold ${profit >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                  {money(profit, currency)}
+                  {money((profit) * factor, currency)}
                 </p>
                 <p className={muted}>Estimated profit or loss</p>
                 <div className="mt-5 grid grid-cols-2 gap-3">
                   <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800">
                     <p className={muted}>Sales value</p>
-                    <p className="mt-1 font-bold text-slate-900 dark:text-white">{money(salesValue, currency)}</p>
+                    <p className="mt-1 font-bold text-slate-900 dark:text-white">{money((salesValue) * factor, currency)}</p>
                   </div>
                   <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800">
                     <p className={muted}>Cost of goods</p>
-                    <p className="mt-1 font-bold text-slate-900 dark:text-white">{money(stockCost, currency)}</p>
+                    <p className="mt-1 font-bold text-slate-900 dark:text-white">{money((stockCost) * factor, currency)}</p>
                   </div>
                 </div>
               </div>
+              )}
 
               <div className={card}>
                 <div className="mb-4 flex items-center justify-between">
@@ -997,6 +1570,47 @@ function App() {
                   </div>
                 )}
               </div>
+
+              <div className={card}>
+                <div className="mb-4 flex items-center justify-between">
+                  <div>
+                    <h3 className={heading}>Stock Health</h3>
+                    <p className={muted}>Overview of your product stock levels.</p>
+                  </div>
+                  <Boxes className="text-blue-600" />
+                </div>
+
+                <div className="mb-2 flex items-center justify-between">
+                  <span className={muted}>Adequately stocked</span>
+                  <span className="font-bold text-blue-600">
+                    {items.length === 0 ? 0 : Math.round(((items.length - lowItems.length) / items.length) * 100)}%
+                  </span>
+                </div>
+
+                <div className="h-3 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-700">
+                  <div
+                    className="h-full rounded-full bg-blue-600 transition-all"
+                    style={{
+                      width: `${items.length === 0 ? 0 : ((items.length - lowItems.length) / items.length) * 100}%`
+                    }}
+                  />
+                </div>
+
+                <div className="mt-4 grid grid-cols-2 gap-3">
+                  <div className="rounded-lg bg-blue-50 p-3 dark:bg-slate-800">
+                    <p className={muted}>Healthy Items</p>
+                    <p className="mt-1 text-xl font-bold text-blue-600">
+                      {items.length - lowItems.length}
+                    </p>
+                  </div>
+                  <div className="rounded-lg bg-amber-50 p-3 dark:bg-slate-800">
+                    <p className={muted}>Need Restocking</p>
+                    <p className="mt-1 text-xl font-bold text-amber-600">
+                      {lowItems.length}
+                    </p>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div className="flex flex-wrap gap-3">
@@ -1009,12 +1623,40 @@ function App() {
               {can.manageItems && (
                 <button onClick={openAddItem} className={buttonSecondary}><Plus size={16} /> Add New Item</button>
               )}
+              {allowedPages.includes('Transaction History') && (
+                <button onClick={() => setPage('Transaction History')} className={buttonSecondary}>
+                  <Activity size={16} /> View Transaction History
+                </button>
+              )}
+            </div>
+
+            {role !== 'Business Manager' && TransactionsTable()}
+          </div>
+        )
+
+      case 'Transaction History':
+        return (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className={heading}>Transaction History</h2>
+                <p className={muted}>
+                  Review and track all recorded inventory movements.
+                </p>
+              </div>
+
+              <button
+                onClick={() => { void loadTransactions() }}
+                className={buttonSecondary}
+              >
+                <Activity size={16} />
+                Refresh History
+              </button>
             </div>
 
             {TransactionsTable()}
           </div>
         )
-
       case 'Items':
         return ItemTable()
 
@@ -1146,6 +1788,321 @@ function App() {
           </div>
         )
 
+      case 'Inventory': {
+        const totalInventoryUnits = inventoryRecords.reduce(
+          (total, record) => total + record.quantity,
+          0
+        )
+
+        const lowInventoryRecords = inventoryRecords.filter(
+          record => record.quantity <= record.threshold
+        )
+
+        return (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className={heading}>Inventory Overview</h2>
+                <p className={muted}>
+                  View stock quantities across your warehouses.
+                </p>
+              </div>
+
+              <button
+                onClick={() => void loadInventory()}
+                disabled={inventoryLoading}
+                className={buttonSecondary}
+              >
+                <Activity size={16} />
+                {inventoryLoading ? 'Refreshing...' : 'Refresh'}
+              </button>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+              <div className={card}>
+                <div className="flex items-center justify-between">
+                  <p className={muted}>Total Stock Units</p>
+                  <Boxes className="text-blue-600" size={20} />
+                </div>
+                <p className="mt-3 text-3xl font-bold text-slate-900 dark:text-white">
+                  {totalInventoryUnits.toLocaleString()}
+                </p>
+                <p className={muted}>Units across all warehouses</p>
+              </div>
+
+              <div className={card}>
+                <div className="flex items-center justify-between">
+                  <p className={muted}>Inventory Records</p>
+                  <Package className="text-indigo-600" size={20} />
+                </div>
+                <p className="mt-3 text-3xl font-bold text-slate-900 dark:text-white">
+                  {inventoryRecords.length}
+                </p>
+                <p className={muted}>Product and warehouse entries</p>
+              </div>
+
+              <div className={card}>
+                <div className="flex items-center justify-between">
+                  <p className={muted}>Low Stock Records</p>
+                  <AlertTriangle className="text-amber-500" size={20} />
+                </div>
+                <p className="mt-3 text-3xl font-bold text-slate-900 dark:text-white">
+                  {lowInventoryRecords.length}
+                </p>
+                <p className={muted}>At or below their stock threshold</p>
+              </div>
+            </div>
+
+            <div className={card}>
+              <div className="mb-4">
+                <h3 className={heading}>Stock by Warehouse</h3>
+                <p className={muted}>
+                  Inventory quantities and stock thresholds from the backend.
+                </p>
+              </div>
+
+              {inventoryLoading && inventoryRecords.length === 0 ? (
+                <p className={muted}>Loading inventory records...</p>
+              ) : inventoryRecords.length === 0 ? (
+                <div className="rounded-lg bg-slate-50 p-6 text-center dark:bg-slate-800">
+                  <Package className="mx-auto mb-2 text-slate-400" size={28} />
+                  <p className="font-medium text-slate-700 dark:text-slate-200">
+                    No inventory records found
+                  </p>
+                  <p className={muted}>
+                    Records will appear here when available from the backend.
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[650px] text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-xs uppercase text-slate-500 dark:border-slate-700">
+                        <th className="px-3 py-3 font-semibold">Product</th>
+                        <th className="px-3 py-3 font-semibold">Warehouse</th>
+                        <th className="px-3 py-3 font-semibold">Quantity</th>
+                        <th className="px-3 py-3 font-semibold">Threshold</th>
+                        <th className="px-3 py-3 font-semibold">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {inventoryRecords.map(record => {
+                        const isLow = record.quantity <= record.threshold
+
+                        return (
+                          <tr
+                            key={record.id}
+                            className="border-b border-slate-100 last:border-0 dark:border-slate-800"
+                          >
+                            <td className="px-3 py-4 font-medium text-slate-800 dark:text-white">
+                              {record.product?.name ?? 'Unknown product'}
+                            </td>
+                            <td className="px-3 py-4 text-slate-600 dark:text-slate-300">
+                              {record.warehouse?.name ?? 'Unassigned'}
+                            </td>
+                            <td className="px-3 py-4 font-semibold text-slate-800 dark:text-white">
+                              {record.quantity}
+                            </td>
+                            <td className="px-3 py-4 text-slate-600 dark:text-slate-300">
+                              {record.threshold}
+                            </td>
+                            <td className="px-3 py-4">
+                              <span className={
+                                isLow
+                                  ? 'rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-700 dark:bg-amber-950 dark:text-amber-300'
+                                  : 'rounded-full bg-green-100 px-2.5 py-1 text-xs font-semibold text-green-700 dark:bg-green-950 dark:text-green-300'
+                              }>
+                                {isLow ? 'Low Stock' : 'In Stock'}
+                              </span>
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )
+      }
+      case 'Warehouses':
+        return (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className={heading}>Warehouse Management</h2>
+                <p className={muted}>
+                  Manage the locations where your inventory is stored.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={loadWarehouses}
+                  className={buttonSecondary}
+                >
+                  <Activity size={16} /> Refresh
+                </button>
+
+                {canManageWarehouses && (
+                  <button
+                    onClick={() => {
+                      resetWarehouseForm()
+                      setShowWarehouseForm(true)
+                    }}
+                    className={buttonPrimary}
+                  >
+                    <Plus size={16} /> Add Warehouse
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {canManageWarehouses && showWarehouseForm && (
+              <div className={`${card} max-w-2xl`}>
+                <div className="mb-4 flex items-center justify-between">
+                  <h3 className={heading}>
+                    {editingWarehouse ? 'Edit Warehouse' : 'Add Warehouse'}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={resetWarehouseForm}
+                    className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+
+                <form onSubmit={saveWarehouse} className="space-y-4">
+                  <div>
+                    <label className={labelClass}>Warehouse Name</label>
+                    <input
+                      className={inputClass}
+                      placeholder="e.g. Main Warehouse"
+                      value={warehouseForm.name}
+                      onChange={event =>
+                        setWarehouseForm({
+                          ...warehouseForm,
+                          name: event.target.value
+                        })
+                      }
+                      required
+                    />
+                  </div>
+
+                  <div>
+                    <label className={labelClass}>Address</label>
+                    <textarea
+                      className={inputClass}
+                      rows={3}
+                      placeholder="Enter the warehouse address"
+                      value={warehouseForm.address}
+                      onChange={event =>
+                        setWarehouseForm({
+                          ...warehouseForm,
+                          address: event.target.value
+                        })
+                      }
+                      required
+                    />
+                  </div>
+
+                  <div>
+                    <label className={labelClass}>
+                      Phone Number <span className="font-normal text-slate-400">(optional)</span>
+                    </label>
+                    <input
+                      className={inputClass}
+                      type="tel"
+                      placeholder="Enter contact number"
+                      value={warehouseForm.phone}
+                      onChange={event =>
+                        setWarehouseForm({
+                          ...warehouseForm,
+                          phone: event.target.value
+                        })
+                      }
+                    />
+                  </div>
+
+                  <div className="flex justify-end gap-3">
+                    <button
+                      type="button"
+                      onClick={resetWarehouseForm}
+                      className={buttonSecondary}
+                    >
+                      Cancel
+                    </button>
+                    <button type="submit" className={buttonPrimary}>
+                      <Check size={16} />
+                      {editingWarehouse ? 'Save Changes' : 'Add Warehouse'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
+
+            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+              {warehouses.map(warehouse => (
+                <div key={warehouse.id} className={card}>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex min-w-0 items-start gap-3">
+                      <div className="rounded-xl bg-blue-100 p-3 text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+                        <Warehouse size={22} />
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="break-words font-semibold text-slate-900 dark:text-white">
+                          {warehouse.name}
+                        </h3>
+                        <p className={`${muted} mt-1 break-words`}>
+                          {warehouse.address || 'No address provided'}
+                        </p>
+                        <p className={`${muted} mt-2`}>
+                          {warehouse.phone || 'No phone number added'}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {canManageWarehouses && (
+                    <div className="mt-4 flex justify-end gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+                      <button
+                        onClick={() => openWarehouseEdit(warehouse)}
+                        className={buttonSecondary}
+                      >
+                        <Pencil size={15} /> Edit
+                      </button>
+                      <button
+                        onClick={() => deleteWarehouse(warehouse)}
+                        className="inline-flex items-center gap-2 rounded-lg border border-red-200 px-3 py-2 text-sm font-semibold text-red-600 hover:bg-red-50 dark:border-red-900 dark:hover:bg-red-950"
+                      >
+                        <Trash2 size={15} /> Delete
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+
+              {warehouses.length === 0 && (
+                <div className={`${card} md:col-span-2 xl:col-span-3`}>
+                  <div className="py-8 text-center">
+                    <Warehouse size={30} className="mx-auto mb-3 text-slate-400" />
+                    <p className="font-medium text-slate-700 dark:text-slate-200">
+                      No warehouses found.
+                    </p>
+                    <p className={`${muted} mt-1`}>
+                      {canManageWarehouses
+                        ? 'Add your first warehouse to get started.'
+                        : 'There are currently no warehouses to display.'}
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )
+
       case 'Suppliers':
         return (
           <div className="space-y-5">
@@ -1201,9 +2158,78 @@ function App() {
                   <h3 className={heading}>Inventory Valuation</h3>
                   <p className={muted}>Estimated value using purchase costs.</p>
                 </div>
-                <p className="text-2xl font-bold text-blue-600">{money(inventoryValue, currency)}</p>
+                <p className="text-2xl font-bold text-blue-600">{money((inventoryValue) * factor, currency)}</p>
               </div>
             </div>
+            <div className={card}>
+              <div className="mb-4">
+                <h3 className={heading}>Stock Movement Summary</h3>
+                <p className={muted}>Overview of recorded inventory movements.</p>
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-3">
+                {[
+                  { label: 'Stock In', type: 'Stock In', color: 'text-green-600', bg: 'bg-green-50 dark:bg-green-950/30' },
+                  { label: 'Stock Out', type: 'Stock Out', color: 'text-blue-600', bg: 'bg-blue-50 dark:bg-blue-950/30' },
+                  { label: 'Transfers', type: 'Transfer', color: 'text-purple-600', bg: 'bg-purple-50 dark:bg-purple-950/30' }
+                ].map(movement => {
+                  const records = transactions.filter(transaction => transaction.type === movement.type)
+                  const units = records.reduce((sum, transaction) => sum + transaction.quantity, 0)
+
+                  return (
+                    <div key={movement.type} className={`rounded-lg p-4 ${movement.bg}`}>
+                      <p className={`text-sm font-medium ${movement.color}`}>{movement.label}</p>
+                      <p className="mt-2 text-2xl font-bold text-slate-900 dark:text-white">
+                        {records.length}
+                      </p>
+                      <p className={muted}>{units} units moved</p>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+
+            <div className={card}>
+              <div className="mb-4 flex items-center justify-between">
+                <div>
+                  <h3 className={heading}>Low Stock Report</h3>
+                  <p className={muted}>Products that have reached or fallen below their minimum stock level.</p>
+                </div>
+                <span className="rounded-full bg-amber-100 px-3 py-1 text-sm font-semibold text-amber-700 dark:bg-amber-950 dark:text-amber-300">
+                  {lowItems.length} items
+                </span>
+              </div>
+
+              {lowItems.length === 0 ? (
+                <p className={muted}>No low-stock products to report.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[450px] text-left text-sm">
+                    <thead className="bg-slate-50 text-xs uppercase text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                      <tr>
+                        <th className="px-4 py-3">Product</th>
+                        <th className="px-4 py-3">Current Stock</th>
+                        <th className="px-4 py-3">Minimum Stock</th>
+                        <th className="px-4 py-3">Units Needed</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {lowItems.map(item => (
+                        <tr key={item.id} className="text-slate-700 dark:text-slate-300">
+                          <td className="px-4 py-3 font-medium">{item.name}</td>
+                          <td className="px-4 py-3">{item.quantity}</td>
+                          <td className="px-4 py-3">{item.minimum}</td>
+                          <td className="px-4 py-3 font-semibold text-amber-600">
+                            {Math.max(0, item.minimum - item.quantity)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
             <div className={card}>
               <div className="mb-4 flex items-center justify-between">
                 <h3 className={heading}>Item Stock Summary</h3>
@@ -1228,37 +2254,7 @@ function App() {
         )
 
       case 'AI Assistant':
-        return (
-          <div className="mx-auto max-w-3xl space-y-5">
-            <div className={`${card} text-center`}>
-              <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300">
-                <Sparkles size={32} />
-              </div>
-              <h2 className="text-2xl font-bold text-slate-900 dark:text-white">TinyDepot AI Assistant</h2>
-              <p className={`${muted} mx-auto mt-2 max-w-lg`}>
-                Your smart inventory assistant. Get help understanding stock levels, inventory trends and business performance.
-              </p>
-              <div className="mt-6 rounded-xl border border-dashed border-blue-300 bg-blue-50 p-5 text-sm text-blue-800 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-200">
-                <Sparkles className="mx-auto mb-2" size={22} />
-                AI integration will be connected by the backend development team.
-                <p className="mt-2 text-xs opacity-75">This screen is currently a frontend demonstration.</p>
-              </div>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              {[
-                'Which items are running low?',
-                'How much inventory value do I have?',
-                'Show me my stock summary.',
-                'Which products need restocking?'
-              ].map(question => (
-                <div key={question} className={`${card} flex items-center gap-3 text-sm text-slate-700 dark:text-slate-300`}>
-                  <Sparkles size={17} className="shrink-0 text-blue-600" />
-                  {question}
-                </div>
-              ))}
-            </div>
-          </div>
-        )
+        return <AIAssistant items={items} dark={dark} />
 
       case 'Upgrade':
         return (
@@ -1299,11 +2295,38 @@ function App() {
               <input className={inputClass} value={storeName} onChange={event => setStoreName(event.target.value)} disabled={role !== 'Admin'} />
               <label className={`${labelClass} mt-4`}>Currency</label>
               <select className={inputClass} value={currency} onChange={event => setCurrency(event.target.value)}>
-                <option value="TRY">Turkish Lira (TRY)</option>
-                <option value="USD">US Dollar (USD)</option>
-                <option value="EUR">Euro (EUR)</option>
-                <option value="GBP">British Pound (GBP)</option>
+                {currencies.map(entry => (
+                  <option key={entry.code} value={entry.code}>
+                    {entry.name} ({entry.code})
+                  </option>
+                ))}
               </select>
+
+              <div className="mt-3 rounded-lg bg-slate-50 p-3 text-sm dark:bg-slate-800">
+                <p className="font-medium text-slate-800 dark:text-white">
+                  Currency conversion
+                </p>
+                <p className="mt-1 text-slate-600 dark:text-slate-300">
+                  Product prices are stored in {BASE_CURRENCY} and converted for display.
+                </p>
+                <p className="mt-2 text-slate-600 dark:text-slate-300">
+                  {currency === BASE_CURRENCY
+                    ? 'You are viewing prices in the base currency.'
+                    : '1 TRY = ' + factor.toLocaleString('en-US', { maximumSignificantDigits: 6 }) + ' ' + currency}
+                </p>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  {ratesAt
+                    ? 'Last updated: ' + new Date(ratesAt).toLocaleString()
+                    : 'Using approximate offline rates until refreshed.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void refreshRates()}
+                  className={buttonSecondary + ' mt-3'}
+                >
+                  Update live rates
+                </button>
+              </div>
               {role !== 'Admin' && <p className={`${muted} mt-2 text-xs`}>Only an Admin can rename the store.</p>}
             </div>
             <div className={card}>
@@ -1347,6 +2370,7 @@ function App() {
       </div>
     )
   }
+
 
   // SIGN IN AND CREATE ACCOUNT SCREENS
   if (!currentUser) {
@@ -1395,14 +2419,36 @@ function App() {
                   <h2 className="text-xl font-bold text-slate-900 dark:text-white">Welcome back</h2>
                   <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Sign in to manage your inventory.</p>
                 </div>
-                <form onSubmit={handleSignIn} className="space-y-4">
+
+                <form onSubmit={handleSignIn} className="space-y-4" autoComplete="on">
                   <div>
-                    <label className={labelClass}>Email Address</label>
-                    <input type="email" className={inputClass} placeholder="you@example.com" value={authEmail} onChange={event => setAuthEmail(event.target.value)} required />
+                    <label className={labelClass} htmlFor="signin-email">Email Address</label>
+                    <input
+                      id="signin-email"
+                      type="email"
+                      name="username"
+                      autoComplete="username"
+                      className={inputClass}
+                      placeholder="you@example.com"
+                      value={authEmail}
+                      onChange={event => setAuthEmail(event.target.value)}
+                      required
+                    />
                   </div>
+
                   <div>
-                    <label className={labelClass}>Password</label>
-                    <input type="password" className={inputClass} placeholder="Enter your password" value={authPassword} onChange={event => setAuthPassword(event.target.value)} required />
+                    <label className={labelClass} htmlFor="signin-password">Password</label>
+                    <input
+                      id="signin-password"
+                      type="password"
+                      name="password"
+                      autoComplete="current-password"
+                      className={inputClass}
+                      placeholder="Enter your password"
+                      value={authPassword}
+                      onChange={event => setAuthPassword(event.target.value)}
+                      required
+                    />
                   </div>
 
                   {authError && <p className="rounded-lg bg-red-50 p-3 text-sm text-red-600 dark:bg-red-950/40">{authError}</p>}
@@ -1412,6 +2458,7 @@ function App() {
                     <LogIn size={17} /> Sign In
                   </button>
                 </form>
+
                 <p className="mt-6 text-center text-sm text-slate-500 dark:text-slate-400">
                   Don't have an account?{' '}
                   <button onClick={() => {
@@ -1429,25 +2476,68 @@ function App() {
                   <h2 className="text-xl font-bold text-slate-900 dark:text-white">Create your account</h2>
                   <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Get started with your TinyDepot workspace.</p>
                 </div>
-                <form onSubmit={handleSignUp} className="space-y-4">
+
+                <form onSubmit={handleSignUp} className="space-y-4" autoComplete="on">
                   <div>
-                    <label className={labelClass}>Full Name</label>
-                    <input className={inputClass} placeholder="Enter your full name" value={authName} onChange={event => setAuthName(event.target.value)} required />
+                    <label className={labelClass} htmlFor="signup-name">Full Name</label>
+                    <input
+                      id="signup-name"
+                      type="text"
+                      name="name"
+                      autoComplete="name"
+                      className={inputClass}
+                      placeholder="Enter your full name"
+                      value={authName}
+                      onChange={event => setAuthName(event.target.value)}
+                      required
+                    />
                   </div>
+
                   <div>
-                    <label className={labelClass}>Email Address</label>
-                    <input type="email" className={inputClass} placeholder="you@example.com" value={authEmail} onChange={event => setAuthEmail(event.target.value)} required />
+                    <label className={labelClass} htmlFor="signup-email">Email Address</label>
+                    <input
+                      id="signup-email"
+                      type="email"
+                      name="email"
+                      autoComplete="email"
+                      className={inputClass}
+                      placeholder="you@example.com"
+                      value={authEmail}
+                      onChange={event => setAuthEmail(event.target.value)}
+                      required
+                    />
                   </div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Your role is assigned by an administrator after you sign up.
-                  </p>
+
                   <div>
-                    <label className={labelClass}>Password</label>
-                    <input type="password" minLength={6} className={inputClass} placeholder="At least 6 characters" value={authPassword} onChange={event => setAuthPassword(event.target.value)} required />
+                    <label className={labelClass} htmlFor="signup-password">Password</label>
+                    <input
+                      id="signup-password"
+                      type="password"
+                      name="new-password"
+                      autoComplete="new-password"
+                      minLength={6}
+                      className={inputClass}
+                      placeholder="At least 6 characters"
+                      value={authPassword}
+                      onChange={event => setAuthPassword(event.target.value)}
+                      required
+                    />
                   </div>
+
                   <div>
-                    <label className={labelClass}>Confirm Password</label>
-                    <input type="password" minLength={6} className={inputClass} placeholder="Enter your password again" value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} required />
+                    <label className={labelClass} htmlFor="signup-confirm-password">Confirm Password</label>
+                    <input
+                      id="signup-confirm-password"
+                      type="password"
+                      name="confirm-password"
+                      autoComplete="new-password"
+                      minLength={6}
+                      className={inputClass}
+                      placeholder="Enter your password again"
+                      value={confirmPassword}
+                      onChange={event => setConfirmPassword(event.target.value)}
+                      required
+                    />
                   </div>
 
                   {authError && <p className="rounded-lg bg-red-50 p-3 text-sm text-red-600 dark:bg-red-950/40">{authError}</p>}
@@ -1457,6 +2547,7 @@ function App() {
                     <Users size={17} /> Create Account
                   </button>
                 </form>
+
                 <p className="mt-6 text-center text-sm text-slate-500 dark:text-slate-400">
                   Already have an account?{' '}
                   <button onClick={() => {
@@ -1470,11 +2561,12 @@ function App() {
               </>
             )}
           </div>
+
           <p className="mt-5 text-center text-xs text-slate-400">
             TinyDepot Inventory Management System
           </p>
           <p className="mt-2 text-center text-xs text-slate-400">
-            Demonstration authentication — connect to a secure backend before production use.
+            Demonstration authentication Ã¢â‚¬â€ connect to a secure backend before production use.
           </p>
         </div>
       </div>
@@ -1548,22 +2640,84 @@ function App() {
               {dark ? <Sun size={19} /> : <Moon size={19} />}
             </button>
             <div className="relative">
-              <button onClick={() => setShowNotifications(!showNotifications)} className="relative rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800" title="Notifications">
+              <button
+                onClick={() => setShowNotifications(!showNotifications)}
+                className="relative rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                title="Notifications"
+                aria-label={`Notifications${unreadNotificationCount > 0 ? `, ${unreadNotificationCount} unread` : ''}`}
+              >
                 <Bell size={19} />
-                {lowItems.length > 0 && <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-red-500" />}
+                {unreadNotificationCount > 0 && (
+                  <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
+                    {unreadNotificationCount > 99 ? '99+' : unreadNotificationCount}
+                  </span>
+                )}
               </button>
+
               {showNotifications && (
-                <div className="absolute right-0 top-12 z-30 w-72 rounded-xl border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
-                  <p className="mb-3 font-semibold text-slate-900 dark:text-white">Notifications</p>
-                  {lowItems.length === 0 ? (
-                    <p className={muted}>No new notifications.</p>
+                <div className="absolute right-0 top-12 z-30 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <div>
+                      <p className="font-semibold text-slate-900 dark:text-white">
+                        Notifications
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {unreadNotificationCount} unread
+                      </p>
+                    </div>
+                    <button
+                      onClick={markAllNotificationsRead}
+                      disabled={unreadNotificationCount === 0}
+                      className="text-xs font-medium text-blue-600 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-40 dark:text-blue-400"
+                    >
+                      Mark all as read
+                    </button>
+                  </div>
+
+                  {visibleNotifications.length === 0 ? (
+                    <p className={`${muted} py-4 text-center`}>
+                      You're all caught up. No active notifications.
+                    </p>
                   ) : (
-                    lowItems.map(item => (
-                      <div key={item.id} className="border-t border-slate-100 py-2 text-sm dark:border-slate-800">
-                        <p className="font-medium text-slate-800 dark:text-white">{item.name}</p>
-                        <p className="text-xs text-amber-600">Only {item.quantity} units remaining.</p>
-                      </div>
-                    ))
+                    <div className="max-h-72 space-y-2 overflow-y-auto">
+                      {visibleNotifications.map(item => {
+                        const isRead = currentNotificationStatus.read.includes(
+                          String(item.id)
+                        )
+
+                        return (
+                          <div
+                            key={item.id}
+                            className={`rounded-lg border p-3 text-sm ${
+                              isRead
+                                ? 'border-slate-100 bg-white dark:border-slate-800 dark:bg-slate-900'
+                                : 'border-amber-200 bg-amber-50 dark:border-amber-900 dark:bg-amber-950/30'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <p className="font-medium text-slate-800 dark:text-white">
+                                Low stock: {item.name}
+                              </p>
+                              {!isRead && (
+                                <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-blue-500" />
+                              )}
+                            </div>
+                            <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
+                              Only {item.quantity} units remaining. Minimum required: {item.minimum}.
+                            </p>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+
+                  {visibleNotifications.length > 0 && (
+                    <button
+                      onClick={clearAllNotifications}
+                      className="mt-3 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    >
+                      Clear all
+                    </button>
                   )}
                 </div>
               )}
@@ -1653,11 +2807,11 @@ function App() {
                 <input type="number" min="0" className={inputClass} value={itemForm.minimum} onChange={event => setItemForm({ ...itemForm, minimum: event.target.value })} required />
               </div>
               <div>
-                <label className={labelClass}>Selling Price</label>
+                <label className={labelClass}>Selling Price ({currency})</label>
                 <input type="number" min="0" step="0.01" className={inputClass} value={itemForm.price} onChange={event => setItemForm({ ...itemForm, price: event.target.value })} required />
               </div>
               <div>
-                <label className={labelClass}>Purchase Cost</label>
+                <label className={labelClass}>Purchase Cost ({currency})</label>
                 <input type="number" min="0" step="0.01" className={inputClass} value={itemForm.cost} onChange={event => setItemForm({ ...itemForm, cost: event.target.value })} required />
               </div>
               <div className="mt-2 flex justify-end gap-3 sm:col-span-2">
