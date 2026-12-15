@@ -31,6 +31,7 @@ export type ApiSubCategory = {
   name: string
   description?: string | null
   categoryId: string
+  categoryName?: string
 }
 
 export type ApiProduct = {
@@ -40,6 +41,7 @@ export type ApiProduct = {
   description?: string | null
   price?: number
   subCategoryId: string
+  subCategoryName?: string
 }
 
 export type ApiWarehouse = {
@@ -246,7 +248,8 @@ const normalizeProduct = (product: any): ApiProduct => ({
     product.subCategoryId ??
     product.subcategoryId ??
     product.subCategory?.id ??
-    ''
+    '',
+  subCategoryName: product.subCategory?.name ?? ''
 })
 
 const normalizeSubCategory = (subcategory: any): ApiSubCategory => ({
@@ -256,7 +259,8 @@ const normalizeSubCategory = (subcategory: any): ApiSubCategory => ({
   categoryId:
     subcategory.categoryId ??
     subcategory.category?.id ??
-    ''
+    '',
+  categoryName: subcategory.category?.name ?? ''
 })
 
 const normalizeInventory = (inventory: any): ApiInventory => ({
@@ -408,7 +412,14 @@ export const api = {
       : '/products'
 
     return asList<any>(await request<any>(path))
-      .map(normalizeProduct)
+      .map(product => {
+        const normalized = normalizeProduct(product)
+
+        return {
+          ...normalized,
+          subCategoryId: normalized.subCategoryId || subcategoryId || ''
+        }
+      })
   },
 
   // Keep the existing signature for App.tsx compatibility.

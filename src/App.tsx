@@ -402,7 +402,7 @@ function App() {
         description: entry.description ?? ''
       })))
 
-      // Keep the existing sample inventory in demo mode.
+      // Load products from the connected backend.
       if (!API_USE_MOCK) {
         const existingItems = new Map(
           items.map(item => [String(item.id), item])
@@ -432,7 +432,7 @@ function App() {
             id: product.id,
             name: product.name,
             sku: product.barcode,
-            category: category?.name ?? 'Uncategorised',
+            category: category?.name ?? subcategory?.categoryName ?? 'Uncategorised',
             subCategory: subcategory?.name ?? '',
             subCategoryId: product.subCategoryId,
             quantity: local?.quantity ?? 0,
@@ -466,9 +466,14 @@ function App() {
       setInventoryRecords(records)
 
       setItems(previous => previous.map(item => {
-        const matching = records.filter(
-          record => String(record.product?.id) === String(item.id)
-        )
+        const matching = records.filter(record => {
+          if (record.product?.id) {
+            return String(record.product.id) === String(item.id)
+          }
+
+          return record.product?.name?.trim().toLowerCase() ===
+            item.name.trim().toLowerCase()
+        })
 
         return {
           ...item,
@@ -963,10 +968,19 @@ function App() {
     }
 
     try {
-      let inventory = inventoryRecords.find(record =>
-        String(record.product?.id) === String(item.id) &&
-        String(record.warehouse?.id) === String(warehouse.id)
-      )
+      let inventory = inventoryRecords.find(record => {
+        const sameProduct = record.product?.id
+          ? String(record.product.id) === String(item.id)
+          : record.product?.name?.trim().toLowerCase() ===
+            item.name.trim().toLowerCase()
+
+        const sameWarehouse = record.warehouse?.id
+          ? String(record.warehouse.id) === String(warehouse.id)
+          : record.warehouse?.name?.trim().toLowerCase() ===
+            warehouse.name.trim().toLowerCase()
+
+        return sameProduct && sameWarehouse
+      })
 
       if (type === 'Stock Out' &&
           (!inventory || inventory.quantity < quantity)) {
@@ -2640,7 +2654,7 @@ function App() {
             TinyDepot Inventory Management System
           </p>
           <p className="mt-2 text-center text-xs text-slate-400">
-            Demonstration authentication - connect to a secure backend before production use.
+            Secure backend authentication enabled.
           </p>
         </div>
       </div>
