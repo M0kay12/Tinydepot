@@ -81,7 +81,7 @@ const toAccount = (user: ApiUser): Account => ({
 })
 
 // ---------------------------------------------------------------------------
-// Role permissions (frontend only Ã¢â‚¬â€œ the backend must enforce the same rules)
+// Role permissions (frontend only; the backend must enforce the same rules)
 // ---------------------------------------------------------------------------
 const pageAccess: Record<Role, Page[]> = {
   Admin: [
@@ -240,6 +240,7 @@ function App() {
   const [showItemForm, setShowItemForm] = useState(false)
   const [editing, setEditing] = useState<string | number | null>(null)
   const [selectedItem, setSelectedItem] = useState('')
+  const [selectedWarehouse, setSelectedWarehouse] = useState('')
   const [movementQuantity, setMovementQuantity] = useState('1')
   const [movementDetail, setMovementDetail] = useState('')
   const [categoryForm, setCategoryForm] = useState({ name: '', description: '' })
@@ -457,18 +458,36 @@ function App() {
     }
   }
 
-  const loadInventory = async () => {
+  const loadInventory = async (): Promise<boolean> => {
     setInventoryLoading(true)
 
     try {
       const records = await api.getInventories()
       setInventoryRecords(records)
+
+      setItems(previous => previous.map(item => {
+        const matching = records.filter(
+          record => String(record.product?.id) === String(item.id)
+        )
+
+        return {
+          ...item,
+          quantity: matching.reduce(
+            (total, record) => total + record.quantity,
+            0
+          )
+        }
+      }))
+
+      return true
     } catch (error) {
       notify(apiMessage(error, 'Could not load inventory records.'))
+      return false
     } finally {
       setInventoryLoading(false)
     }
   }
+
   const loadSuppliers = async () => {
     try {
       const supplierList = await api.getSuppliers()
@@ -483,10 +502,9 @@ function App() {
       notify(apiMessage(error, 'Could not load suppliers.'))
     }
   }
-
-  // Load transaction history from the backend (read-only).
-  const loadTransactions = async () => {
-    if (API_USE_MOCK) return
+  // Load transaction history from the backend.
+  const loadTransactions = async (): Promise<boolean> => {
+    if (API_USE_MOCK) return true
 
     try {
       const transactionList = await api.getInventoryTransactions()
@@ -495,8 +513,8 @@ function App() {
         const rawType = transaction.transactionType.toUpperCase()
 
         const type =
-          rawType === 'STOCK_IN' ? 'Stock In' :
-          rawType === 'STOCK_OUT' ? 'Stock Out' :
+          rawType === 'IN' || rawType === 'STOCK_IN' ? 'Stock In' :
+          rawType === 'OUT' || rawType === 'STOCK_OUT' ? 'Stock Out' :
           rawType === 'TRANSFER' ? 'Transfer' :
           transaction.transactionType || 'Unknown'
 
@@ -510,7 +528,7 @@ function App() {
           quantity: transaction.quantity,
           date: transaction.createdAt
             ? new Date(transaction.createdAt).toLocaleString()
-            : 'â€”',
+            : 'Not available',
           detail: transaction.inventory?.warehouse?.name
             ? `Warehouse: ${transaction.inventory.warehouse.name}`
             : 'Backend transaction'
@@ -518,16 +536,24 @@ function App() {
       })
 
       setTransactions(backendTransactions)
+      return true
     } catch (error) {
       notify(apiMessage(error, 'Could not load transaction history.'))
+      return false
     }
   }
+
   useEffect(() => {
     if (currentUser) {
-      loadCatalog()
-      loadInventory()
-      loadSuppliers()
-      loadTransactions()
+      const loadApplicationData = async () => {
+        await loadCatalog()
+        await loadWarehouses()
+        await loadInventory()
+        await loadSuppliers()
+        await loadTransactions()
+      }
+
+      void loadApplicationData()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUser?.email])
@@ -909,17 +935,25 @@ function App() {
     notify('Item deleted.')
   }
 
-  const recordMovement = (
+  const recordMovement = async (
     event: FormEvent<HTMLFormElement>,
     type: string
   ) => {
     event.preventDefault()
 
     const item = items.find(entry => String(entry.id) === selectedItem)
+    const warehouse = warehouses.find(
+      entry => String(entry.id) === selectedWarehouse
+    )
     const quantity = Number(movementQuantity)
 
     if (!item) {
       notify('Please select an item.')
+      return
+    }
+
+    if (!warehouse) {
+      notify('Please select a warehouse.')
       return
     }
 
@@ -928,35 +962,54 @@ function App() {
       return
     }
 
-    if (type !== 'Stock In' && quantity > item.quantity) {
-      notify('There is not enough stock available.')
-      return
-    }
+    try {
+      let inventory = inventoryRecords.find(record =>
+        String(record.product?.id) === String(item.id) &&
+        String(record.warehouse?.id) === String(warehouse.id)
+      )
 
-    setItems(previous => previous.map(entry => {
-      if (String(entry.id) !== String(item.id)) return entry
-      return {
-        ...entry,
-        quantity: type === 'Stock In'
-          ? entry.quantity + quantity
-          : entry.quantity - quantity
+      if (type === 'Stock Out' &&
+          (!inventory || inventory.quantity < quantity)) {
+        notify('There is not enough stock in this warehouse.')
+        return
       }
-    }))
 
-    setTransactions(previous => [{
-      id: Date.now(),
-      itemId: item.id,
-      itemName: item.name,
-      type,
-      quantity,
-      date: new Date().toLocaleString(),
-      detail: movementDetail.trim() || 'No additional details'
-    }, ...previous])
+      if (!inventory && type === 'Stock In') {
+        inventory = await api.createInventory(
+          String(item.id),
+          String(warehouse.id),
+          {
+            quantity: 0,
+            threshold: item.minimum || 5
+          }
+        )
+      }
 
-    setSelectedItem('')
-    setMovementQuantity('1')
-    setMovementDetail('')
-    notify(`${type} recorded successfully.`)
+      if (!inventory) {
+        notify('Inventory record could not be found.')
+        return
+      }
+
+      await api.createInventoryTransaction(inventory.id, {
+        transactionType: type === 'Stock In' ? 'IN' : 'OUT',
+        quantity
+      })
+
+      const inventoryRefreshed = await loadInventory()
+      const historyRefreshed = await loadTransactions()
+
+      setSelectedItem('')
+      setMovementQuantity('1')
+      setMovementDetail('')
+
+      if (inventoryRefreshed && historyRefreshed) {
+        notify(`${type} recorded successfully.`)
+      } else {
+        notify(`${type} was recorded, but some data could not be refreshed. Please reload the page.`)
+      }
+    } catch (error) {
+      notify(apiMessage(error, `Could not record ${type.toLowerCase()}.`))
+    }
   }
 
   // Categories (backend API)
@@ -1305,7 +1358,7 @@ function App() {
                   </td>
                   <td className="px-5 py-4">{item.sku}</td>
                   <td className="px-5 py-4">{item.category}</td>
-                  <td className="px-5 py-4">{item.subCategory || 'Ã¢â‚¬â€'}</td>
+                  <td className="px-5 py-4">{item.subCategory || '-'}</td>
                   <td className="px-5 py-4 font-semibold">{item.quantity}</td>
                   <td className="px-5 py-4">{money((item.price) * factor, currency)}</td>
                   <td className="px-5 py-4">
@@ -1366,10 +1419,31 @@ function App() {
               <option value="">Choose an item</option>
               {items.map(item => (
                 <option key={item.id} value={item.id}>
-                  {item.name} Ã¢â‚¬â€ Available: {item.quantity}
+                  {item.name} | Available: {item.quantity}
                 </option>
               ))}
             </select>
+          </div>
+          <div>
+            <label className={labelClass}>Select Warehouse</label>
+            <select
+              className={inputClass}
+              value={selectedWarehouse}
+              onChange={event => setSelectedWarehouse(event.target.value)}
+              required
+            >
+              <option value="">Choose a warehouse</option>
+              {warehouses.map(warehouse => (
+                <option key={warehouse.id} value={warehouse.id}>
+                  {warehouse.name}
+                </option>
+              ))}
+            </select>
+            {warehouses.length === 0 && (
+              <p className="mt-1 text-sm text-amber-600">
+                Add a warehouse before recording stock movements.
+              </p>
+            )}
           </div>
           <div>
             <label className={labelClass}>Quantity</label>
@@ -2566,7 +2640,7 @@ function App() {
             TinyDepot Inventory Management System
           </p>
           <p className="mt-2 text-center text-xs text-slate-400">
-            Demonstration authentication Ã¢â‚¬â€ connect to a secure backend before production use.
+            Demonstration authentication - connect to a secure backend before production use.
           </p>
         </div>
       </div>

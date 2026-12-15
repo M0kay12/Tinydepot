@@ -1,4 +1,4 @@
-﻿
+
 // All TinyDepot backend calls are kept in this file.
 // This application uses the real TinyDepot backend only.
 
@@ -104,6 +104,16 @@ export type WarehouseBody = {
   name: string
   address: string
   phone?: string
+}
+
+export type CreateInventoryBody = {
+  quantity: number
+  threshold: number
+}
+
+export type CreateInventoryTransactionBody = {
+  transactionType: 'IN' | 'OUT'
+  quantity: number
 }
 
 export type UpdateAccountBody = {
@@ -472,7 +482,24 @@ export const api = {
   getSuppliers: async (): Promise<ApiSupplier[]> =>
     asList<ApiSupplier>(await request<any>('/suppliers')),
 
-  // Inventory - read operations
+  // Inventory
+
+  createInventory: async (
+    productId: string,
+    warehouseId: string,
+    body: CreateInventoryBody
+  ): Promise<ApiInventory> =>
+    normalizeInventory(
+      unwrap<any>(
+        await request<any>(
+          `/products/${productId}/warehouses/${warehouseId}/inventories`,
+          {
+            method: 'POST',
+            body: JSON.stringify(body)
+          }
+        )
+      )
+    ),
 
   getInventories: async (): Promise<ApiInventory[]> =>
     asList<any>(await request<any>('/inventories'))
@@ -497,7 +524,23 @@ export const api = {
       await request<any>(`/warehouses/${warehouseId}/inventories`)
     ).map(normalizeInventory),
 
-  // Inventory transactions - read operations
+  // Inventory transactions
+
+  createInventoryTransaction: async (
+    inventoryId: string,
+    body: CreateInventoryTransactionBody
+  ): Promise<ApiInventoryTransaction> =>
+    normalizeTransaction(
+      unwrap<any>(
+        await request<any>(
+          `/inventories/${inventoryId}/inventoryTransactions`,
+          {
+            method: 'POST',
+            body: JSON.stringify(body)
+          }
+        )
+      )
+    ),
 
   getInventoryTransactions: async (
     inventoryId?: string
