@@ -6,15 +6,17 @@ import {
   LogIn, LogOut, Moon, Package, Pencil, Plus, Search, Settings,
   Sparkles, Sun, Tags, Trash2, Truck, Users, Warehouse, X
 } from 'lucide-react'
-import { api, API_USE_MOCK, type ApiInventory, type ApiUser, type ApiWarehouse } from './services/api'
+import { api, API_USE_MOCK, type ApiInventory, type ApiRole, type ApiUser, type ApiWarehouse } from './services/api'
+import { enableDemoMode, disableDemoMode, isDemoMode } from './services/demoApi'
 import AIAssistant from './components/AIAssistant'
+import { BarcodePreview, BarcodeScanner } from './components/BarcodeTools'
 
 type Page =
   | 'Dashboard' | 'Items' | 'Categories' | 'Stock In'
   | 'Stock Out' | 'Transfers' | 'Inventory' | 'Transaction History' | 'Warehouses' | 'Suppliers' | 'Reports'
-  | 'AI Assistant' | 'Settings' | 'Upgrade'
+  | 'AI Assistant' | 'User Management' | 'Settings' | 'Upgrade'
 
-type Role = 'Admin' | 'Staff' | 'Warehouse Manager' | 'Business Manager'
+type Role = 'Admin' | 'Staff' | 'Warehouse Manager'
 
 type Item = {
   id: string | number
@@ -70,7 +72,6 @@ const normalizeRole = (value?: string): Role => {
   const key = (value ?? '').toLowerCase().replace(/[\s_-]/g, '')
   if (key === 'admin') return 'Admin'
   if (key === 'warehousemanager') return 'Warehouse Manager'
-  if (key === 'businessmanager' || key === 'businessowner') return 'Business Manager'
   return 'Staff'
 }
 
@@ -81,16 +82,42 @@ const toAccount = (user: ApiUser): Account => ({
 })
 
 // ---------------------------------------------------------------------------
+const makeEmployeeEmail = (
+  firstName: string,
+  lastName: string,
+  accounts: ApiUser[]
+): string => {
+  const clean = (value: string) =>
+    value.normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '.')
+      .replace(/^\.+|\.+$/g, '')
+
+  const first = clean(firstName)
+  const last = clean(lastName)
+
+  if (!first || !last) return ''
+
+  const base = `${first}.${last}`
+  const existing = new Set(accounts.map(account => account.email.toLowerCase()))
+
+  let candidate = `${base}@tinydepot.com`
+  let suffix = 2
+
+  while (existing.has(candidate)) {
+    candidate = `${base}${suffix}@tinydepot.com`
+    suffix += 1
+  }
+
+  return candidate
+}
 // Role permissions (frontend only; the backend must enforce the same rules)
 // ---------------------------------------------------------------------------
 const pageAccess: Record<Role, Page[]> = {
   Admin: [
     'Dashboard', 'Items', 'Categories', 'Stock In', 'Stock Out',
-    'Transfers', 'Inventory', 'Transaction History', 'Warehouses', 'Suppliers', 'Reports', 'AI Assistant', 'Settings', 'Upgrade'
-  ],
-  'Business Manager': [
-    'Dashboard', 'Items', 'Categories', 'Inventory', 'Transaction History', 'Suppliers', 'Reports',
-    'AI Assistant', 'Settings', 'Upgrade'
+    'Transfers', 'Inventory', 'Transaction History', 'Warehouses', 'Suppliers', 'Reports', 'AI Assistant', 'User Management', 'Settings', 'Upgrade'
   ],
   'Warehouse Manager': [
     'Dashboard', 'Items', 'Categories', 'Stock In', 'Stock Out',
@@ -106,7 +133,6 @@ const permissions: Record<Role, {
   manageSuppliers: boolean
 }> = {
   Admin: { manageCategories: true, manageItems: true, deleteItems: true, manageSuppliers: true },
-  'Business Manager': { manageCategories: false, manageItems: false, deleteItems: false, manageSuppliers: true },
   'Warehouse Manager': { manageCategories: false, manageItems: true, deleteItems: false, manageSuppliers: true },
   Staff: { manageCategories: false, manageItems: false, deleteItems: false, manageSuppliers: false }
 }
@@ -177,6 +203,7 @@ const navigation: { name: Page; icon: typeof LayoutDashboard }[] = [
   { name: 'Transfers', icon: ArrowLeftRight },
   { name: 'Warehouses', icon: Warehouse },
   { name: 'Suppliers', icon: Truck },
+  { name: 'User Management', icon: Users },
   { name: 'Reports', icon: BarChart3 },
   { name: 'AI Assistant', icon: Sparkles },
   { name: 'Settings', icon: Settings }
@@ -198,13 +225,18 @@ function App() {
   // Authentication
   const [currentUser, setCurrentUser] = useState<Account | null>(null)
   const [authLoading, setAuthLoading] = useState(true)
-  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin')
-  const [authName, setAuthName] = useState('')
   const [authEmail, setAuthEmail] = useState('')
   const [authPassword, setAuthPassword] = useState('')
-  const [confirmPassword, setConfirmPassword] = useState('')
   const [authError, setAuthError] = useState('')
   const [authSuccess, setAuthSuccess] = useState('')
+
+  // Admin employee management
+  const [employees, setEmployees] = useState<ApiUser[]>([])
+  const [employeeFirstName, setEmployeeFirstName] = useState('')
+  const [employeeLastName, setEmployeeLastName] = useState('')
+  const [employeePassword, setEmployeePassword] = useState('')
+  const [employeeRole, setEmployeeRole] = useState<ApiRole>('Staff')
+  const [employeeLoading, setEmployeeLoading] = useState(false)
 
   // Application state
   const [page, setPage] = useState<Page>('Dashboard')
@@ -240,6 +272,7 @@ function App() {
   const [showItemForm, setShowItemForm] = useState(false)
   const [editing, setEditing] = useState<string | number | null>(null)
   const [selectedItem, setSelectedItem] = useState('')
+  const [scannerOpen, setScannerOpen] = useState(false)
   const [selectedWarehouse, setSelectedWarehouse] = useState('')
   const [movementQuantity, setMovementQuantity] = useState('1')
   const [movementDetail, setMovementDetail] = useState('')
@@ -272,6 +305,11 @@ function App() {
   const role: Role = currentUser?.role ?? 'Staff'
   const can = permissions[role]
   const canManageWarehouses = role === 'Admin' || role === 'Warehouse Manager'
+  const employeeEmailPreview = makeEmployeeEmail(
+    employeeFirstName,
+    employeeLastName,
+    employees
+  )
 
   // Rates are units of currency per USD.
   // Product prices are always stored in TRY.
@@ -306,10 +344,9 @@ function App() {
   }
 
   // Role-based dashboard
-  const showMoney = role === 'Admin' || role === 'Business Manager'
+  const showMoney = role === 'Admin'
   const dashboardText: Record<Role, { title: string; note: string }> = {
     Admin: { title: 'Dashboard Overview', note: 'Here is what is happening with your inventory today.' },
-    'Business Manager': { title: 'Business Overview', note: 'Track the value and profitability of your inventory.' },
     'Warehouse Manager': { title: 'Warehouse Overview', note: 'Monitor stock levels and recent movements.' },
     Staff: { title: 'Daily Tasks', note: 'Check low stock and record stock movements.' }
   }
@@ -563,46 +600,26 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUser?.email])
 
-  // Authentication handlers (backend API)
-  const handleSignUp = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
+  const handleDemoLogin = async () => {
     setAuthError('')
     setAuthSuccess('')
-
-    const parts = authName.trim().split(/\s+/)
-    const firstName = parts[0] ?? ''
-    const lastName = parts.slice(1).join(' ')
-    const email = authEmail.trim()
-
-    if (!firstName || !lastName || !email || !authPassword || !confirmPassword) {
-      setAuthError('Please complete all fields, including your first and last name.')
-      return
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      setAuthError('Please enter a valid email address.')
-      return
-    }
-    if (authPassword.length < 6) {
-      setAuthError('Your password must contain at least 6 characters.')
-      return
-    }
-    if (authPassword !== confirmPassword) {
-      setAuthError('Your passwords do not match.')
-      return
-    }
+    enableDemoMode()
 
     try {
-      await api.register({ firstName, lastName, email, password: authPassword })
-      setAuthMode('signin')
-      setAuthName('')
+      await api.login('demo@tinydepot.local', 'Demo123!')
+      const user = await api.me()
+      setCurrentUser(toAccount(user))
+      setPage('Dashboard')
+      setAuthEmail('')
       setAuthPassword('')
-      setConfirmPassword('')
-      setAuthSuccess('Your account has been created. You can now sign in.')
+      setAuthSuccess('')
     } catch (error) {
-      setAuthError(apiMessage(error, 'Could not create the account.'))
+      console.error('[TinyDepot] Presentation demo error:', error)
+      disableDemoMode()
+      setAuthError('Could not start the presentation demo. Please refresh and try again.')
     }
   }
-
+  // Authentication handlers
   const handleSignIn = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
 
@@ -638,21 +655,25 @@ function App() {
     } catch (error) {
       console.error('[TinyDepot] Sign-in error:', error)
 
-      const message =
-        error instanceof Error
-          ? error.message
-          : 'An unexpected error occurred during sign in.'
+      const message = 'Failed to fetch. Please try again.'
 
       setAuthError(message)
     }
   }
 
   const handleSignOut = async () => {
+    const wasDemoMode = isDemoMode()
+
     try {
       await api.logout()
     } catch {
-      // sign out locally even if the request fails
+      // Sign out locally even if the request fails.
     }
+
+    if (!wasDemoMode) {
+      disableDemoMode()
+    }
+
     setCurrentUser(null)
     setCategories([])
     setSubCategories([])
@@ -662,6 +683,85 @@ function App() {
     setToast('You have signed out successfully.')
   }
 
+  const handleCreateEmployee = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+
+    if (currentUser?.role !== 'Admin') {
+      setToast('Only an Admin can create employee accounts.')
+      return
+    }
+
+    if (!isDemoMode()) {
+      setToast('Employee creation is currently available in Presentation Demo only.')
+      return
+    }
+
+    const firstName = employeeFirstName.trim()
+    const lastName = employeeLastName.trim()
+    const password = employeePassword
+
+    if (!firstName || !lastName) {
+      setToast('Enter the employee first and last name.')
+      return
+    }
+
+    if (password.length < 6) {
+      setToast('The temporary password must contain at least 6 characters.')
+      return
+    }
+
+    setEmployeeLoading(true)
+
+    try {
+      const existing = await api.getUsers()
+      const email = makeEmployeeEmail(firstName, lastName, existing)
+
+      if (!email) {
+        throw new Error('Could not generate an email address. Check the employee name.')
+      }
+
+      const created = await api.createUser({
+        firstName,
+        lastName,
+        email,
+        password,
+        role: employeeRole
+      })
+
+      setEmployees([...existing, created])
+      setEmployeeFirstName('')
+      setEmployeeLastName('')
+      setEmployeePassword('')
+      setEmployeeRole('Staff')
+      setToast(`Employee created successfully: ${created.email}`)
+    } catch (error) {
+      console.error('[TinyDepot] Employee creation failed:', error)
+      setToast(error instanceof Error ? error.message : 'Could not create employee account.')
+    } finally {
+      setEmployeeLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    if (page !== 'User Management' || currentUser?.role !== 'Admin') return
+
+    let active = true
+
+    api.getUsers()
+      .then(users => {
+        if (active) setEmployees(users)
+      })
+      .catch(error => {
+        console.error('[TinyDepot] Could not load employees:', error)
+        if (active) {
+          setToast(error instanceof Error ? error.message : 'Could not load employee accounts.')
+        }
+      })
+
+    return () => {
+      active = false
+    }
+  }, [page, currentUser?.role])
   // Inventory calculations
   const lowItems = items.filter(item => item.quantity <= item.minimum)
 
@@ -789,13 +889,40 @@ function App() {
     setShowItemForm(false)
   }
 
+  const nextAvailableBarcode = () => {
+    const used = new Set(items.map(item => item.sku.trim().toUpperCase()))
+    let number = 1
+
+    while (used.has(`TD-${String(number).padStart(3, '0')}`)) {
+      number += 1
+    }
+
+    return `TD-${String(number).padStart(3, '0')}`
+  }
+
+  const lookupBarcode = (value: string) => {
+    const normalized = value.trim().toUpperCase()
+    const match = items.find(
+      item => item.sku.trim().toUpperCase() === normalized
+    )
+
+    if (!match) {
+      notify(`No product found for barcode: ${value}`)
+      return
+    }
+
+    setSelectedItem(String(match.id))
+    setScannerOpen(false)
+    notify(`Selected ${match.name}. Confirm the movement before saving.`)
+  }
+
   const openAddItem = () => {
     if (!can.manageItems) {
       notify('Your role cannot add items.')
       return
     }
     setEditing(null)
-    setItemForm(defaultItemForm())
+    setItemForm({ ...defaultItemForm(), sku: nextAvailableBarcode() })
     setShowItemForm(true)
   }
 
@@ -822,6 +949,15 @@ function App() {
       return
     }
 
+    const duplicateBarcode = items.some(item =>
+      item.sku.trim().toUpperCase() === itemForm.sku.trim().toUpperCase() &&
+      String(item.id) !== String(editing)
+    )
+
+    if (duplicateBarcode) {
+      notify('This barcode is already assigned to another product.')
+      return
+    }
     if (!API_USE_MOCK && role !== 'Admin') {
       notify('The backend only allows Admin users to manage products.')
       return
@@ -1422,6 +1558,24 @@ function App() {
         <h3 className={heading}>Record {type}</h3>
         <p className={`${muted} mb-5`}>Enter the details of this inventory movement.</p>
         <form onSubmit={event => recordMovement(event, type)} className="space-y-4">
+          {type !== 'Transfer' && (
+            <div className="space-y-3">
+              <button
+                type="button"
+                className={buttonSecondary}
+                onClick={() => setScannerOpen(true)}
+              >
+                <Package size={16} /> Scan Barcode
+              </button>
+
+              {scannerOpen && (
+                <BarcodeScanner
+                  onDetected={lookupBarcode}
+                  onClose={() => setScannerOpen(false)}
+                />
+              )}
+            </div>
+          )}
           <div>
             <label className={labelClass}>Select Item</label>
             <select
@@ -1607,7 +1761,7 @@ function App() {
 
             <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
               {role !== 'Staff' && Stat({ title: 'Total Items', value: String(items.length), icon: Package, color: 'bg-blue-100 text-blue-700', note: 'Different products in inventory' })}
-              {role !== 'Business Manager' && Stat({ title: 'Total Stock Units', value: String(totalUnits), icon: Boxes, color: 'bg-indigo-100 text-indigo-700', note: 'Units currently available' })}
+              {Stat({ title: 'Total Stock Units', value: String(totalUnits), icon: Boxes, color: 'bg-indigo-100 text-indigo-700', note: 'Units currently available' })}
               {Stat({ title: 'Low Stock Items', value: String(lowItems.length), icon: AlertTriangle, color: 'bg-amber-100 text-amber-700', note: 'Items requiring attention' })}
               {showMoney && Stat({ title: 'Inventory Value', value: money((inventoryValue) * factor, currency), icon: CircleDollarSign, color: 'bg-green-100 text-green-700', note: 'Based on item purchase costs' })}
             </div>
@@ -1718,7 +1872,7 @@ function App() {
               )}
             </div>
 
-            {role !== 'Business Manager' && TransactionsTable()}
+            {TransactionsTable()}
           </div>
         )
 
@@ -2341,6 +2495,158 @@ function App() {
           </div>
         )
 
+      case 'User Management':
+        return (
+          <div className="max-w-5xl space-y-5">
+            <div>
+              <h2 className={heading}>User Management</h2>
+              <p className={muted}>Create employee login accounts and manage your TinyDepot team.</p>
+            </div>
+
+            {!isDemoMode() && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-300">
+                Employee account creation is currently enabled in Presentation Demo only.
+                The production employee-creation endpoint has not yet been confirmed.
+              </div>
+            )}
+
+            <div className={card}>
+              <h3 className={`${heading} mb-1`}>Create Employee Account</h3>
+              <p className={`${muted} mb-5`}>Create a company login for a Staff member or Warehouse Manager.</p>
+
+              <form onSubmit={handleCreateEmployee} className="grid gap-4 md:grid-cols-2">
+                <div>
+                  <label className={labelClass} htmlFor="employee-first-name">First Name</label>
+                  <input
+                    id="employee-first-name"
+                    className={inputClass}
+                    value={employeeFirstName}
+                    onChange={event => setEmployeeFirstName(event.target.value)}
+                    placeholder="e.g. James"
+                    autoComplete="off"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className={labelClass} htmlFor="employee-last-name">Last Name</label>
+                  <input
+                    id="employee-last-name"
+                    className={inputClass}
+                    value={employeeLastName}
+                    onChange={event => setEmployeeLastName(event.target.value)}
+                    placeholder="e.g. Williams"
+                    autoComplete="off"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className={labelClass} htmlFor="employee-email-preview">Generated Company Email</label>
+                  <input
+                    id="employee-email-preview"
+                    className={inputClass}
+                    value={employeeEmailPreview}
+                    placeholder="firstname.lastname@tinydepot.com"
+                    readOnly
+                  />
+                  <p className={`${muted} mt-1 text-xs`}>A number is added automatically if the address already exists.</p>
+                </div>
+
+                <div>
+                  <label className={labelClass} htmlFor="employee-role">Employee Role</label>
+                  <select
+                    id="employee-role"
+                    className={inputClass}
+                    value={employeeRole}
+                    onChange={event => setEmployeeRole(event.target.value as ApiRole)}
+                  >
+                    <option value="Staff">Staff</option>
+                    <option value="Warehouse Manager">Warehouse Manager</option>
+                  </select>
+                </div>
+
+                <div className="md:col-span-2">
+                  <label className={labelClass} htmlFor="employee-password">Temporary Password</label>
+                  <input
+                    id="employee-password"
+                    type="password"
+                    className={inputClass}
+                    value={employeePassword}
+                    onChange={event => setEmployeePassword(event.target.value)}
+                    placeholder="At least 6 characters"
+                    minLength={6}
+                    autoComplete="new-password"
+                    required
+                  />
+                  <p className={`${muted} mt-1 text-xs`}>Share this password securely with the employee. Passwords are not displayed in the employee list.</p>
+                </div>
+
+                <div className="md:col-span-2">
+                  <button
+                    type="submit"
+                    className={buttonPrimary}
+                    disabled={employeeLoading || !isDemoMode()}
+                  >
+                    <Plus size={17} />
+                    {employeeLoading ? 'Creating Account...' : 'Create Employee Account'}
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            <div className={card}>
+              <div className="mb-4 flex items-center justify-between">
+                <div>
+                  <h3 className={heading}>Employee Accounts</h3>
+                  <p className={muted}>Company login details for your team.</p>
+                </div>
+                <span className="rounded-full bg-blue-50 px-3 py-1 text-sm font-semibold text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+                  {employees.filter(employee =>
+                    employee.email.toLowerCase() !== currentUser?.email.toLowerCase()
+                  ).length} employees
+                </span>
+              </div>
+
+              {employees.filter(employee =>
+                employee.email.toLowerCase() !== currentUser?.email.toLowerCase()
+              ).length === 0 ? (
+                <p className={`${muted} py-6 text-center`}>No employee accounts have been created yet.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-700">
+                        <th className="px-3 py-3 font-semibold">Employee</th>
+                        <th className="px-3 py-3 font-semibold">Company Email</th>
+                        <th className="px-3 py-3 font-semibold">Role</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {employees
+                        .filter(employee =>
+                          employee.email.toLowerCase() !== currentUser?.email.toLowerCase()
+                        )
+                        .map(employee => (
+                          <tr key={employee.id} className="border-b border-slate-100 last:border-0 dark:border-slate-800">
+                            <td className="px-3 py-3 font-medium text-slate-800 dark:text-slate-200">
+                              {(employee.firstName + ' ' + employee.lastName).trim()}
+                            </td>
+                            <td className="px-3 py-3 text-slate-600 dark:text-slate-300">{employee.email}</td>
+                            <td className="px-3 py-3">
+                              <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                {normalizeRole(employee.role)}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )
       case 'AI Assistant':
         return <AIAssistant items={items} dark={dark} />
 
@@ -2475,179 +2781,62 @@ function App() {
 
           <div className="rounded-2xl border border-slate-200 bg-white p-7 shadow-xl shadow-slate-200/50 dark:border-slate-800 dark:bg-slate-900 dark:shadow-none">
             <div className="mb-6">
-              <div className="flex rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthMode('signin')
-                    setAuthError('')
-                    setAuthSuccess('')
-                  }}
-                  className={`flex-1 rounded-md py-2.5 text-sm font-semibold transition ${authMode === 'signin' ? 'bg-white text-blue-700 shadow-sm dark:bg-slate-700 dark:text-blue-300' : 'text-slate-500 dark:text-slate-400'}`}
-                >
-                  Sign In
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthMode('signup')
-                    setAuthError('')
-                    setAuthSuccess('')
-                  }}
-                  className={`flex-1 rounded-md py-2.5 text-sm font-semibold transition ${authMode === 'signup' ? 'bg-white text-blue-700 shadow-sm dark:bg-slate-700 dark:text-blue-300' : 'text-slate-500 dark:text-slate-400'}`}
-                >
-                  Create Account
-                </button>
-              </div>
+              <h2 className="text-xl font-bold text-slate-900 dark:text-white">Welcome back</h2>
+              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Sign in with the account details provided by your TinyDepot Admin.</p>
             </div>
 
-            {authMode === 'signin' ? (
-              <>
-                <div className="mb-6">
-                  <h2 className="text-xl font-bold text-slate-900 dark:text-white">Welcome back</h2>
-                  <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Sign in to manage your inventory.</p>
-                </div>
+            <form onSubmit={handleSignIn} className="space-y-4" autoComplete="on">
+              <div>
+                <label className={labelClass} htmlFor="signin-email">Email Address</label>
+                <input
+                  id="signin-email"
+                  type="email"
+                  name="username"
+                  autoComplete="username"
+                  className={inputClass}
+                  placeholder="you@example.com"
+                  value={authEmail}
+                  onChange={event => setAuthEmail(event.target.value)}
+                  required
+                />
+              </div>
 
-                <form onSubmit={handleSignIn} className="space-y-4" autoComplete="on">
-                  <div>
-                    <label className={labelClass} htmlFor="signin-email">Email Address</label>
-                    <input
-                      id="signin-email"
-                      type="email"
-                      name="username"
-                      autoComplete="username"
-                      className={inputClass}
-                      placeholder="you@example.com"
-                      value={authEmail}
-                      onChange={event => setAuthEmail(event.target.value)}
-                      required
-                    />
-                  </div>
+              <div>
+                <label className={labelClass} htmlFor="signin-password">Password</label>
+                <input
+                  id="signin-password"
+                  type="password"
+                  name="password"
+                  autoComplete="current-password"
+                  className={inputClass}
+                  placeholder="Enter your password"
+                  value={authPassword}
+                  onChange={event => setAuthPassword(event.target.value)}
+                  required
+                />
+              </div>
 
-                  <div>
-                    <label className={labelClass} htmlFor="signin-password">Password</label>
-                    <input
-                      id="signin-password"
-                      type="password"
-                      name="password"
-                      autoComplete="current-password"
-                      className={inputClass}
-                      placeholder="Enter your password"
-                      value={authPassword}
-                      onChange={event => setAuthPassword(event.target.value)}
-                      required
-                    />
-                  </div>
+              {authError && <p className="rounded-lg bg-red-50 p-3 text-sm text-red-600 dark:bg-red-950/40">{authError}</p>}
+              {authSuccess && <p className="rounded-lg bg-green-50 p-3 text-sm text-green-700 dark:bg-green-950/40">{authSuccess}</p>}
 
-                  {authError && <p className="rounded-lg bg-red-50 p-3 text-sm text-red-600 dark:bg-red-950/40">{authError}</p>}
-                  {authSuccess && <p className="rounded-lg bg-green-50 p-3 text-sm text-green-700 dark:bg-green-950/40">{authSuccess}</p>}
+              <button type="submit" className={`${buttonPrimary} w-full py-3`}>
+                <LogIn size={17} /> Sign In
+              </button>
+            </form>
 
-                  <button type="submit" className={`${buttonPrimary} w-full py-3`}>
-                    <LogIn size={17} /> Sign In
-                  </button>
-                </form>
+            <div className="my-5 border-t border-slate-200 dark:border-slate-700" />
 
-                <p className="mt-6 text-center text-sm text-slate-500 dark:text-slate-400">
-                  Don't have an account?{' '}
-                  <button onClick={() => {
-                    setAuthMode('signup')
-                    setAuthError('')
-                    setAuthSuccess('')
-                  }} className="font-semibold text-blue-600 hover:text-blue-700">
-                    Create Account
-                  </button>
-                </p>
-              </>
-            ) : (
-              <>
-                <div className="mb-6">
-                  <h2 className="text-xl font-bold text-slate-900 dark:text-white">Create your account</h2>
-                  <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Get started with your TinyDepot workspace.</p>
-                </div>
+            <button
+              type="button"
+              onClick={handleDemoLogin}
+              className="flex w-full items-center justify-center gap-2 rounded-lg border border-blue-200 bg-blue-50 py-3 text-sm font-semibold text-blue-700 transition hover:bg-blue-100 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-950"
+            >
+              <Boxes size={17} /> Enter Presentation Demo (Sample Data)
+            </button>
 
-                <form onSubmit={handleSignUp} className="space-y-4" autoComplete="on">
-                  <div>
-                    <label className={labelClass} htmlFor="signup-name">Full Name</label>
-                    <input
-                      id="signup-name"
-                      type="text"
-                      name="name"
-                      autoComplete="name"
-                      className={inputClass}
-                      placeholder="Enter your full name"
-                      value={authName}
-                      onChange={event => setAuthName(event.target.value)}
-                      required
-                    />
-                  </div>
-
-                  <div>
-                    <label className={labelClass} htmlFor="signup-email">Email Address</label>
-                    <input
-                      id="signup-email"
-                      type="email"
-                      name="email"
-                      autoComplete="email"
-                      className={inputClass}
-                      placeholder="you@example.com"
-                      value={authEmail}
-                      onChange={event => setAuthEmail(event.target.value)}
-                      required
-                    />
-                  </div>
-
-                  <div>
-                    <label className={labelClass} htmlFor="signup-password">Password</label>
-                    <input
-                      id="signup-password"
-                      type="password"
-                      name="new-password"
-                      autoComplete="new-password"
-                      minLength={6}
-                      className={inputClass}
-                      placeholder="At least 6 characters"
-                      value={authPassword}
-                      onChange={event => setAuthPassword(event.target.value)}
-                      required
-                    />
-                  </div>
-
-                  <div>
-                    <label className={labelClass} htmlFor="signup-confirm-password">Confirm Password</label>
-                    <input
-                      id="signup-confirm-password"
-                      type="password"
-                      name="confirm-password"
-                      autoComplete="new-password"
-                      minLength={6}
-                      className={inputClass}
-                      placeholder="Enter your password again"
-                      value={confirmPassword}
-                      onChange={event => setConfirmPassword(event.target.value)}
-                      required
-                    />
-                  </div>
-
-                  {authError && <p className="rounded-lg bg-red-50 p-3 text-sm text-red-600 dark:bg-red-950/40">{authError}</p>}
-                  {authSuccess && <p className="rounded-lg bg-green-50 p-3 text-sm text-green-700 dark:bg-green-950/40">{authSuccess}</p>}
-
-                  <button type="submit" className={`${buttonPrimary} w-full py-3`}>
-                    <Users size={17} /> Create Account
-                  </button>
-                </form>
-
-                <p className="mt-6 text-center text-sm text-slate-500 dark:text-slate-400">
-                  Already have an account?{' '}
-                  <button onClick={() => {
-                    setAuthMode('signin')
-                    setAuthError('')
-                    setAuthSuccess('')
-                  }} className="font-semibold text-blue-600 hover:text-blue-700">
-                    Sign In
-                  </button>
-                </p>
-              </>
-            )}
+            <p className="mt-4 text-center text-xs text-slate-500 dark:text-slate-400">
+              Employee accounts are created by your TinyDepot Admin.
+            </p>
           </div>
 
           <p className="mt-5 text-center text-xs text-slate-400">
@@ -2824,6 +3013,20 @@ function App() {
           </div>
         </header>
 
+        {isDemoMode() && (
+          <div
+            role="status"
+            className="border-b border-amber-300 bg-amber-50 px-4 py-3 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
+          >
+            <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-2 text-sm">
+              <strong className="font-bold">PRESENTATION DEMO — SAMPLE DATA</strong>
+              <span>
+                Changes are stored in this browser only and do not affect the live database.
+              </span>
+            </div>
+          </div>
+        )}
+
         <div className="border-b border-slate-200 bg-white px-4 py-2 dark:border-slate-800 dark:bg-slate-900 lg:hidden">
           <div className="flex gap-2 overflow-x-auto pb-1">
             {visibleNavigation.map(({ name, icon: Icon }) => (
@@ -2862,6 +3065,7 @@ function App() {
               <div>
                 <label className={labelClass}>SKU</label>
                 <input className={inputClass} value={itemForm.sku} onChange={event => setItemForm({ ...itemForm, sku: event.target.value })} placeholder="TD-009" required />
+                <BarcodePreview value={itemForm.sku} />
               </div>
               <div>
                 <label className={labelClass}>Category</label>

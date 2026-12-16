@@ -1,3 +1,4 @@
+import { demoRequest, isDemoMode } from './demoApi'
 
 // All TinyDepot backend calls are kept in this file.
 // This application uses the real TinyDepot backend only.
@@ -10,7 +11,6 @@ export type ApiRole =
   | 'Admin'
   | 'Staff'
   | 'Warehouse Manager'
-  | 'Business Manager'
 
 export type ApiUser = {
   id: string
@@ -141,6 +141,8 @@ async function request<T>(
   options: RequestInit = {},
   retried = false
 ): Promise<T> {
+  if (isDemoMode()) return demoRequest<T>(path, options)
+
   const response = await fetch(`${BASE_URL}${path}`, {
     ...options,
     credentials: 'include',
@@ -340,6 +342,22 @@ export const api = {
 
   getUsers: async (): Promise<ApiUser[]> =>
     asList<ApiUser>(await request<any>('/users')),
+  createUser: async (body: {
+    firstName: string
+    lastName: string
+    email: string
+    password: string
+    role: ApiRole
+  }): Promise<ApiUser> => {
+    if (!isDemoMode()) {
+      throw new Error('Employee account creation is not connected to the production API yet.')
+    }
+
+    return request<ApiUser>('/users', {
+      method: 'POST',
+      body: JSON.stringify(body)
+    })
+  },
 
   updateUserRole: (
     id: string,
