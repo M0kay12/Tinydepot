@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+﻿import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent } from 'react'
 import {
   Activity, AlertTriangle, ArrowDownToLine, ArrowLeftRight,
   ArrowUpFromLine, BarChart3, Bell, Boxes,
@@ -8,12 +8,18 @@ import {
 } from 'lucide-react'
 import { api, API_USE_MOCK, type ApiInventory, type ApiRole, type ApiUser, type ApiWarehouse } from './services/api'
 import { enableDemoMode, disableDemoMode, isDemoMode } from './services/demoApi'
-import AIAssistant from './components/AIAssistant'
-import { BarcodePreview, BarcodeScanner } from './components/BarcodeTools'
+const AIAssistant = lazy(() => import('./components/AIAssistant'))
+const BarcodeScanner = lazy(() =>
+  import('./components/BarcodeScanner').then(module => ({ default: module.BarcodeScanner }))
+)
+const BarcodePreview = lazy(() =>
+  import('./components/BarcodePreview').then(module => ({ default: module.BarcodePreview }))
+)
+
 
 type Page =
-  | 'Dashboard' | 'Items' | 'Categories' | 'Stock In'
-  | 'Stock Out' | 'Transfers' | 'Inventory' | 'Transaction History' | 'Warehouses' | 'Suppliers' | 'Reports'
+  | 'Dashboard' | 'Items' | 'Categories' | 'Subcategories' | 'Transfer Type'
+  | 'Inventory' | 'Transaction History' | 'Warehouses' | 'Suppliers' | 'Reports'
   | 'AI Assistant' | 'User Management' | 'Settings' | 'Upgrade'
 
 type Role = 'Admin' | 'Staff' | 'Warehouse Manager'
@@ -25,6 +31,8 @@ type Item = {
   category: string
   subCategory?: string
   subCategoryId?: string
+  supplierId?: string | null
+  supplierName?: string
   quantity: number
   minimum: number
   price: number
@@ -44,6 +52,8 @@ type SubCategory = {
   description: string // optional
 }
 
+type StockOutReason = 'SALE' | 'DAMAGED' | 'LOST' | 'INTERNAL_USE'
+
 type Transaction = {
   id: string | number
   itemId: string | number
@@ -52,6 +62,19 @@ type Transaction = {
   quantity: number
   date: string
   detail: string
+  stockOutReason?: StockOutReason | null
+  unitSellingPrice?: number | null
+  unitPurchasePrice?: number | null
+}
+
+const stockOutReasonLabel = (
+  transaction: Pick<Transaction, 'type' | 'stockOutReason'>
+): string => {
+  if (transaction.stockOutReason === 'SALE') return 'Sale'
+  if (transaction.stockOutReason === 'DAMAGED') return 'Damaged'
+  if (transaction.stockOutReason === 'LOST') return 'Lost'
+  if (transaction.stockOutReason === 'INTERNAL_USE') return 'Internal Use'
+  return transaction.type === 'Stock Out' ? 'Legacy / unspecified' : 'â€”'
 }
 
 type Supplier = {
@@ -59,6 +82,7 @@ type Supplier = {
   name: string
   contact: string
   email: string
+  address: string
 }
 
 type Account = {
@@ -116,14 +140,14 @@ const makeEmployeeEmail = (
 // ---------------------------------------------------------------------------
 const pageAccess: Record<Role, Page[]> = {
   Admin: [
-    'Dashboard', 'Items', 'Categories', 'Stock In', 'Stock Out',
-    'Transfers', 'Inventory', 'Transaction History', 'Warehouses', 'Suppliers', 'Reports', 'AI Assistant', 'User Management', 'Settings', 'Upgrade'
+    'Dashboard', 'Items', 'Categories', 'Subcategories', 'Transfer Type',
+    'Inventory', 'Transaction History', 'Warehouses', 'Suppliers', 'Reports', 'AI Assistant', 'User Management', 'Settings', 'Upgrade'
   ],
   'Warehouse Manager': [
-    'Dashboard', 'Items', 'Categories', 'Stock In', 'Stock Out',
-    'Transfers', 'Inventory', 'Transaction History', 'Warehouses', 'Suppliers', 'Settings'
+    'Dashboard', 'Items', 'Categories', 'Subcategories', 'Transfer Type',
+    'Inventory', 'Transaction History', 'Warehouses', 'Settings'
   ],
-  Staff: ['Dashboard', 'Items', 'Stock In', 'Stock Out', 'Transaction History', 'Settings']
+  Staff: ['Dashboard', 'Items', 'Transfer Type', 'Transaction History', 'Settings']
 }
 
 const permissions: Record<Role, {
@@ -133,7 +157,7 @@ const permissions: Record<Role, {
   manageSuppliers: boolean
 }> = {
   Admin: { manageCategories: true, manageItems: true, deleteItems: true, manageSuppliers: true },
-  'Warehouse Manager': { manageCategories: false, manageItems: true, deleteItems: false, manageSuppliers: true },
+  'Warehouse Manager': { manageCategories: false, manageItems: true, deleteItems: false, manageSuppliers: false },
   Staff: { manageCategories: false, manageItems: false, deleteItems: false, manageSuppliers: false }
 }
 
@@ -198,9 +222,8 @@ const navigation: { name: Page; icon: typeof LayoutDashboard }[] = [
   { name: 'Inventory', icon: Boxes },
   { name: 'Transaction History', icon: Activity },
   { name: 'Categories', icon: Tags },
-  { name: 'Stock In', icon: ArrowDownToLine },
-  { name: 'Stock Out', icon: ArrowUpFromLine },
-  { name: 'Transfers', icon: ArrowLeftRight },
+  { name: 'Subcategories', icon: Layers },
+  { name: 'Transfer Type', icon: ArrowLeftRight },
   { name: 'Warehouses', icon: Warehouse },
   { name: 'Suppliers', icon: Truck },
   { name: 'User Management', icon: Users },
@@ -249,9 +272,7 @@ function App() {
   const [transactionSearch, setTransactionSearch] = useState('')
   const [transactionTypeFilter, setTransactionTypeFilter] = useState('All')
   const [transactionSort, setTransactionSort] = useState('newest')
-  const [suppliers, setSuppliers] = useState<Supplier[]>(() =>
-    readStore('suppliers', [])
-  )
+  const [suppliers, setSuppliers] = useState<Supplier[]>([])
   const [warehouses, setWarehouses] = useState<ApiWarehouse[]>([])
   const [inventoryRecords, setInventoryRecords] = useState<ApiInventory[]>([])
   const [inventoryLoading, setInventoryLoading] = useState(false)
@@ -274,15 +295,18 @@ function App() {
   const [selectedItem, setSelectedItem] = useState('')
   const [scannerOpen, setScannerOpen] = useState(false)
   const [selectedWarehouse, setSelectedWarehouse] = useState('')
+  const [selectedDestinationWarehouse, setSelectedDestinationWarehouse] = useState('')
+  const [selectedMovementType, setSelectedMovementType] = useState('Stock In')
   const [movementQuantity, setMovementQuantity] = useState('1')
   const [movementDetail, setMovementDetail] = useState('')
+  const [selectedStockOutReason, setSelectedStockOutReason] = useState<StockOutReason | ''>('')
   const [categoryForm, setCategoryForm] = useState({ name: '', description: '' })
   const [showSubForm, setShowSubForm] = useState(false)
   const [subForm, setSubForm] = useState({
     categoryId: '', name: '', description: ''
   })
   const [supplierForm, setSupplierForm] = useState({
-    name: '', contact: '', email: ''
+    name: '', contact: '', email: '', address: ''
   })
   const [currency, setCurrency] = useState(() =>
     readStore('currency', 'TRY')
@@ -299,7 +323,7 @@ function App() {
   )
   const [itemForm, setItemForm] = useState({
     name: '', sku: '', category: 'Electronics', subCategory: '',
-    quantity: '0', minimum: '5', price: '0', cost: '0'
+    quantity: '0', minimum: '5', cost: '0', supplierId: ''
   })
 
   const role: Role = currentUser?.role ?? 'Staff'
@@ -372,9 +396,7 @@ function App() {
     localStorage.setItem('tinydepot-transactions', JSON.stringify(transactions))
   }, [transactions])
 
-  useEffect(() => {
-    localStorage.setItem('tinydepot-suppliers', JSON.stringify(suppliers))
-  }, [suppliers])
+
 
   useEffect(() => {
     localStorage.setItem('tinydepot-dark', JSON.stringify(dark))
@@ -426,19 +448,28 @@ function App() {
         api.getSubCategories()
       ])
 
-      setCategories(categoryList.map(entry => ({
+      const normalizedCategories = categoryList.map(entry => ({
         id: entry.id,
         name: entry.name,
         description: entry.description ?? ''
-      })))
+      }))
 
-      setSubCategories(subCategoryList.map(entry => ({
-        id: entry.id,
-        categoryId: entry.categoryId,
-        name: entry.name,
-        description: entry.description ?? ''
-      })))
+      setCategories(normalizedCategories)
 
+      setSubCategories(subCategoryList.map(entry => {
+        const matchingCategory = normalizedCategories.find(
+          category =>
+            category.name.trim().toLowerCase() ===
+            String(entry.categoryName ?? '').trim().toLowerCase()
+        )
+
+        return {
+          id: entry.id,
+          categoryId: entry.categoryId || matchingCategory?.id || '',
+          name: entry.name,
+          description: entry.description ?? ''
+        }
+      }))
       // Load products from the connected backend.
       if (!API_USE_MOCK) {
         const existingItems = new Map(
@@ -472,10 +503,12 @@ function App() {
             category: category?.name ?? subcategory?.categoryName ?? 'Uncategorised',
             subCategory: subcategory?.name ?? '',
             subCategoryId: product.subCategoryId,
+            supplierId: product.supplierId ?? null,
+            supplierName: product.supplier?.name ?? '',
             quantity: local?.quantity ?? 0,
             minimum: local?.minimum ?? 5,
             price: product.price ?? local?.price ?? 0,
-            cost: local?.cost ?? 0
+            cost: product.purchasePrice ?? local?.cost ?? 0
           }
         })
 
@@ -538,18 +571,41 @@ function App() {
         id: supplier.id,
         name: supplier.name,
         contact: supplier.phone ?? '',
-        email: supplier.email ?? ''
+        email: supplier.email ?? '',
+        address: supplier.address ?? ''
       })))
     } catch (error) {
       notify(apiMessage(error, 'Could not load suppliers.'))
     }
   }
-  // Load transaction history from the backend.
+  // Load transaction history according to the signed-in user's permissions.
   const loadTransactions = async (): Promise<boolean> => {
     if (API_USE_MOCK) return true
 
     try {
-      const transactionList = await api.getInventoryTransactions()
+      let transactionList
+
+      if (currentUser?.role === 'Admin') {
+        transactionList = await api.getInventoryTransactions()
+      } else {
+        const inventories = await api.getInventories()
+        const transactionGroups = await Promise.all(
+          inventories.map(inventory =>
+            api.getInventoryTransactions(inventory.id)
+          )
+        )
+
+        // A transfer can appear in both its source and destination histories.
+        // Deduplicate by transaction ID before displaying the history.
+        transactionList = [
+          ...new Map(
+            transactionGroups.flat().map(transaction => [
+              transaction.id,
+              transaction
+            ])
+          ).values()
+        ]
+      }
 
       const backendTransactions: Transaction[] = transactionList.map(transaction => {
         const rawType = transaction.transactionType.toUpperCase()
@@ -568,12 +624,17 @@ function App() {
           itemName: transaction.inventory?.product?.name ?? 'Unknown item',
           type,
           quantity: transaction.quantity,
+          stockOutReason: transaction.stockOutReason ?? null,
+          unitSellingPrice: transaction.unitSellingPrice ?? null,
+          unitPurchasePrice: transaction.unitPurchasePrice ?? null,
           date: transaction.createdAt
             ? new Date(transaction.createdAt).toLocaleString()
             : 'Not available',
-          detail: transaction.inventory?.warehouse?.name
-            ? `Warehouse: ${transaction.inventory.warehouse.name}`
-            : 'Backend transaction'
+          detail: type === 'Transfer'
+            ? `From: ${transaction.inventory?.warehouse?.name ?? 'Unknown'} â†’ To: ${transaction.destinationInventory?.warehouse?.name ?? 'Unknown'}`
+            : transaction.inventory?.warehouse?.name
+              ? `Warehouse: ${transaction.inventory.warehouse.name}`
+              : 'Backend transaction'
         }
       })
 
@@ -584,14 +645,19 @@ function App() {
       return false
     }
   }
-
   useEffect(() => {
     if (currentUser) {
       const loadApplicationData = async () => {
         await loadCatalog()
         await loadWarehouses()
         await loadInventory()
-        await loadSuppliers()
+
+        if (currentUser.role === 'Admin' || currentUser.role === 'Warehouse Manager') {
+          await loadSuppliers()
+        } else {
+          setSuppliers([])
+        }
+
         await loadTransactions()
       }
 
@@ -639,6 +705,8 @@ function App() {
     try {
       console.info('[TinyDepot] Sending login request...')
 
+      // Ensure normal sign-in always uses the real backend.
+      disableDemoMode()
       await api.login(email, password)
 
       console.info('[TinyDepot] Login request successful.')
@@ -655,24 +723,20 @@ function App() {
     } catch (error) {
       console.error('[TinyDepot] Sign-in error:', error)
 
-      const message = 'Failed to fetch. Please try again.'
 
-      setAuthError(message)
+
+      setAuthError(apiMessage(error, 'Sign-in failed. Please try again.'))
     }
   }
 
   const handleSignOut = async () => {
-    const wasDemoMode = isDemoMode()
-
     try {
       await api.logout()
     } catch {
       // Sign out locally even if the request fails.
     }
 
-    if (!wasDemoMode) {
-      disableDemoMode()
-    }
+    disableDemoMode()
 
     setCurrentUser(null)
     setCategories([])
@@ -691,8 +755,11 @@ function App() {
       return
     }
 
-    if (!isDemoMode()) {
-      setToast('Employee creation is currently available in Presentation Demo only.')
+    if (
+      !isDemoMode() &&
+      import.meta.env.VITE_ENABLE_EMPLOYEE_CREATION !== 'true'
+    ) {
+      setToast('Employee creation is disabled until the backend integration is approved for use.')
       return
     }
 
@@ -705,8 +772,8 @@ function App() {
       return
     }
 
-    if (password.length < 6) {
-      setToast('The temporary password must contain at least 6 characters.')
+    if (password.length < 8) {
+      setToast('The temporary password must contain at least 8 characters.')
       return
     }
 
@@ -852,18 +919,24 @@ function App() {
   const inventoryValue = items.reduce(
     (sum, item) => sum + item.quantity * item.cost, 0
   )
-  const salesValue = transactions
-    .filter(transaction => transaction.type === 'Stock Out')
-    .reduce((sum, transaction) => {
-      const item = items.find(entry => entry.id === transaction.itemId)
-      return sum + transaction.quantity * (item?.price ?? 0)
-    }, 0)
-  const stockCost = transactions
-    .filter(transaction => transaction.type === 'Stock Out')
-    .reduce((sum, transaction) => {
-      const item = items.find(entry => entry.id === transaction.itemId)
-      return sum + transaction.quantity * (item?.cost ?? 0)
-    }, 0)
+  const saleTransactions = transactions.filter(transaction =>
+    transaction.type === 'Stock Out' &&
+    transaction.stockOutReason === 'SALE' &&
+    typeof transaction.unitSellingPrice === 'number' &&
+    Number.isFinite(transaction.unitSellingPrice) &&
+    typeof transaction.unitPurchasePrice === 'number' &&
+    Number.isFinite(transaction.unitPurchasePrice)
+  )
+  const salesValue = saleTransactions.reduce(
+    (sum, transaction) =>
+      sum + transaction.quantity * transaction.unitSellingPrice!,
+    0
+  )
+  const stockCost = saleTransactions.reduce(
+    (sum, transaction) =>
+      sum + transaction.quantity * transaction.unitPurchasePrice!,
+    0
+  )
   const profit = salesValue - stockCost
 
   const filteredItems = useMemo(() => {
@@ -880,7 +953,7 @@ function App() {
 
   const defaultItemForm = () => ({
     name: '', sku: '', category: categories[0]?.name || '', subCategory: '',
-    quantity: '0', minimum: '5', price: '0', cost: '0'
+    quantity: '0', minimum: '5', cost: '0', supplierId: ''
   })
 
   const resetItemForm = () => {
@@ -935,8 +1008,8 @@ function App() {
       subCategory: item.subCategory ?? '',
       quantity: String(item.quantity),
       minimum: String(item.minimum),
-      price: String(roundCurrency(item.price * factor)),
-      cost: String(roundCurrency(item.cost * factor))
+      cost: String(roundCurrency(item.cost * factor)),
+      supplierId: item.supplierId ?? ''
     })
     setShowItemForm(true)
   }
@@ -958,8 +1031,8 @@ function App() {
       notify('This barcode is already assigned to another product.')
       return
     }
-    if (!API_USE_MOCK && role !== 'Admin') {
-      notify('The backend only allows Admin users to manage products.')
+    if (!can.manageItems) {
+      notify('Your role cannot create or edit items.')
       return
     }
 
@@ -1008,9 +1081,11 @@ function App() {
       category: itemForm.category,
       subCategory: itemForm.subCategory,
       subCategoryId: selectedSubcategory?.id ?? original?.subCategoryId,
+      supplierId: itemForm.supplierId || null,
+      supplierName: suppliers.find(supplier => supplier.id === itemForm.supplierId)?.name ?? '',
       quantity: Math.max(0, Number(itemForm.quantity)),
       minimum: Math.max(0, Number(itemForm.minimum)),
-      price: Math.max(0, toBaseCurrency(itemForm.price, original?.price)),
+      price: original?.price ?? 0,
       cost: Math.max(0, toBaseCurrency(itemForm.cost, original?.cost))
     }
 
@@ -1020,14 +1095,16 @@ function App() {
           const product = await api.updateProduct(String(editing), {
             name: savedItem.name,
             barcode: savedItem.sku,
-            price: savedItem.price
+            purchasePrice: savedItem.cost,
+            supplierId: savedItem.supplierId
           })
           savedItem.id = product.id
         } else {
           const product = await api.addProduct(selectedSubcategory!.id, {
             name: savedItem.name,
             barcode: savedItem.sku,
-            price: savedItem.price
+            purchasePrice: savedItem.cost,
+            supplierId: savedItem.supplierId
           })
           savedItem.id = product.id
           savedItem.subCategoryId = product.subCategoryId
@@ -1086,6 +1163,9 @@ function App() {
     const warehouse = warehouses.find(
       entry => String(entry.id) === selectedWarehouse
     )
+    const destinationWarehouse = warehouses.find(
+      entry => String(entry.id) === selectedDestinationWarehouse
+    )
     const quantity = Number(movementQuantity)
 
     if (!item) {
@@ -1094,13 +1174,30 @@ function App() {
     }
 
     if (!warehouse) {
-      notify('Please select a warehouse.')
+      notify('Please select a source warehouse.')
       return
     }
 
     if (!Number.isInteger(quantity) || quantity <= 0) {
       notify('Enter a valid quantity.')
       return
+    }
+
+    if (type === 'Stock Out' && !selectedStockOutReason) {
+      notify('Please select a reason for this stock out.')
+      return
+    }
+
+    if (type === 'Transfer') {
+      if (!destinationWarehouse) {
+        notify('Please select a destination warehouse.')
+        return
+      }
+
+      if (String(destinationWarehouse.id) === String(warehouse.id)) {
+        notify('Source and destination warehouses must be different.')
+        return
+      }
     }
 
     try {
@@ -1118,9 +1215,11 @@ function App() {
         return sameProduct && sameWarehouse
       })
 
-      if (type === 'Stock Out' &&
-          (!inventory || inventory.quantity < quantity)) {
-        notify('There is not enough stock in this warehouse.')
+      if (
+        (type === 'Stock Out' || type === 'Transfer') &&
+        (!inventory || inventory.quantity < quantity)
+      ) {
+        notify('There is not enough stock in the source warehouse.')
         return
       }
 
@@ -1136,13 +1235,24 @@ function App() {
       }
 
       if (!inventory) {
-        notify('Inventory record could not be found.')
+        notify('Inventory record could not be found in the source warehouse.')
         return
       }
 
+      const transactionType =
+        type === 'Stock In' ? 'STOCK_IN' :
+        type === 'Stock Out' ? 'STOCK_OUT' :
+        'TRANSFER'
+
       await api.createInventoryTransaction(inventory.id, {
-        transactionType: type === 'Stock In' ? 'IN' : 'OUT',
-        quantity
+        transactionType,
+        quantity,
+        ...(type === 'Stock Out'
+          ? { stockOutReason: selectedStockOutReason as StockOutReason }
+          : {}),
+        ...(type === 'Transfer'
+          ? { destinationWarehouseId: String(destinationWarehouse!.id) }
+          : {})
       })
 
       const inventoryRefreshed = await loadInventory()
@@ -1151,6 +1261,8 @@ function App() {
       setSelectedItem('')
       setMovementQuantity('1')
       setMovementDetail('')
+      setSelectedDestinationWarehouse('')
+      setSelectedStockOutReason('')
 
       if (inventoryRefreshed && historyRefreshed) {
         notify(`${type} recorded successfully.`)
@@ -1353,7 +1465,7 @@ function App() {
   }
 
   // Suppliers
-  const addSupplier = (event: FormEvent<HTMLFormElement>) => {
+  const addSupplier = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
 
     if (!supplierForm.name.trim()) {
@@ -1361,20 +1473,47 @@ function App() {
       return
     }
 
-    setSuppliers(previous => [...previous, {
-      id: String(Date.now()),
-      name: supplierForm.name.trim(),
-      contact: supplierForm.contact.trim(),
-      email: supplierForm.email.trim()
-    }])
+    if (role !== 'Admin') {
+      notify('Only an Admin can manage suppliers.')
+      return
+    }
 
-    setSupplierForm({ name: '', contact: '', email: '' })
-    notify('Supplier added successfully.')
+    try {
+      const created = await api.createSupplier({
+        name: supplierForm.name.trim(),
+        phone: supplierForm.contact.trim() || null,
+        email: supplierForm.email.trim().toLowerCase() || null,
+        address: supplierForm.address.trim() || null
+      })
+
+      setSuppliers(previous => [...previous, {
+        id: created.id,
+        name: created.name,
+        contact: created.phone ?? '',
+        email: created.email ?? '',
+        address: created.address ?? ''
+      }])
+
+      setSupplierForm({ name: '', contact: '', email: '', address: '' })
+      notify('Supplier added successfully.')
+    } catch (error) {
+      notify(apiMessage(error, 'Could not create supplier.'))
+    }
   }
 
-  const deleteSupplier = (id: string) => {
-    setSuppliers(previous => previous.filter(supplier => supplier.id !== id))
-    notify('Supplier deleted.')
+  const deleteSupplier = async (id: string) => {
+    if (role !== 'Admin') {
+      notify('Only an Admin can manage suppliers.')
+      return
+    }
+
+    try {
+      await api.deleteSupplier(id)
+      setSuppliers(previous => previous.filter(supplier => supplier.id !== id))
+      notify('Supplier deleted.')
+    } catch (error) {
+      notify(apiMessage(error, 'Could not delete supplier.'))
+    }
   }
 
   const downloadCSV = (rows: (string | number)[][], filename: string) => {
@@ -1393,11 +1532,10 @@ function App() {
 
   const exportCSV = () => {
     downloadCSV([
-      ['Name', 'SKU', 'Category', 'Subcategory', 'Quantity', 'Minimum Stock', 'Selling Price (' + currency + ')', 'Cost (' + currency + ')'],
+      ['Name', 'SKU', 'Category', 'Subcategory', 'Quantity', 'Minimum Stock', 'Purchase Price (' + currency + ')'],
       ...items.map(item => [
         item.name, item.sku, item.category, item.subCategory ?? '',
         item.quantity, item.minimum,
-        roundCurrency(item.price * factor),
         roundCurrency(item.cost * factor)
       ])
     ], 'tinydepot-inventory.csv')
@@ -1495,7 +1633,7 @@ function App() {
                 <th className="px-5 py-3">Category</th>
                 <th className="px-5 py-3">Subcategory</th>
                 <th className="px-5 py-3">Quantity</th>
-                <th className="px-5 py-3">Selling Price</th>
+                <th className="px-5 py-3">Purchase Price</th>
                 <th className="px-5 py-3">Status</th>
                 {(can.manageItems || can.deleteItems) && <th className="px-5 py-3">Actions</th>}
               </tr>
@@ -1510,7 +1648,7 @@ function App() {
                   <td className="px-5 py-4">{item.category}</td>
                   <td className="px-5 py-4">{item.subCategory || '-'}</td>
                   <td className="px-5 py-4 font-semibold">{item.quantity}</td>
-                  <td className="px-5 py-4">{money((item.price) * factor, currency)}</td>
+                  <td className="px-5 py-4">{money((item.cost) * factor, currency)}</td>
                   <td className="px-5 py-4">
                     {item.quantity === 0 ? (
                       <span className="rounded-full bg-red-100 px-2.5 py-1 text-xs font-semibold text-red-700">Out of stock</span>
@@ -1569,10 +1707,12 @@ function App() {
               </button>
 
               {scannerOpen && (
-                <BarcodeScanner
-                  onDetected={lookupBarcode}
-                  onClose={() => setScannerOpen(false)}
-                />
+                <Suspense fallback={<p className={muted}>Loading barcode scanner...</p>}>
+                  <BarcodeScanner
+                    onDetected={lookupBarcode}
+                    onClose={() => setScannerOpen(false)}
+                  />
+                </Suspense>
               )}
             </div>
           )}
@@ -1613,6 +1753,48 @@ function App() {
               </p>
             )}
           </div>
+          {type === 'Stock Out' && (
+            <div>
+              <label className={labelClass}>Reason for Stock Out</label>
+              <select
+                className={inputClass}
+                value={selectedStockOutReason}
+                onChange={event =>
+                  setSelectedStockOutReason(event.target.value as StockOutReason | '')
+                }
+                required
+              >
+                <option value="">Choose a reason</option>
+                <option value="SALE">Sale</option>
+                <option value="DAMAGED">Damaged</option>
+                <option value="LOST">Lost</option>
+                <option value="INTERNAL_USE">Internal Use</option>
+              </select>
+              <p className={`${muted} mt-1`}>
+                Only Sale transactions are included in sales and profit calculations.
+              </p>
+            </div>
+          )}
+          {type === 'Transfer' && (
+            <div>
+              <label className={labelClass}>Destination Warehouse</label>
+              <select
+                className={inputClass}
+                value={selectedDestinationWarehouse}
+                onChange={event => setSelectedDestinationWarehouse(event.target.value)}
+                required
+              >
+                <option value="">Choose destination warehouse</option>
+                {warehouses
+                  .filter(warehouse => String(warehouse.id) !== String(selectedWarehouse))
+                  .map(warehouse => (
+                    <option key={warehouse.id} value={warehouse.id}>
+                      {warehouse.name}
+                    </option>
+                  ))}
+              </select>
+            </div>
+          )}
           <div>
             <label className={labelClass}>Quantity</label>
             <input
@@ -1648,7 +1830,8 @@ function App() {
         const matchesSearch = !query ||
           transaction.itemName.toLowerCase().includes(query) ||
           transaction.type.toLowerCase().includes(query) ||
-          transaction.detail.toLowerCase().includes(query)
+          transaction.detail.toLowerCase().includes(query) ||
+          stockOutReasonLabel(transaction).toLowerCase().includes(query)
 
         const matchesType =
           transactionTypeFilter === 'All' ||
@@ -1716,6 +1899,7 @@ function App() {
                 <th className="px-5 py-3">Date</th>
                 <th className="px-5 py-3">Item</th>
                 <th className="px-5 py-3">Type</th>
+                <th className="px-5 py-3">Reason</th>
                 <th className="px-5 py-3">Quantity</th>
                 <th className="px-5 py-3">Details</th>
               </tr>
@@ -1726,13 +1910,14 @@ function App() {
                   <td className="px-5 py-4">{transaction.date}</td>
                   <td className="px-5 py-4 font-medium">{transaction.itemName}</td>
                   <td className="px-5 py-4">{transaction.type}</td>
+                  <td className="px-5 py-4">{stockOutReasonLabel(transaction)}</td>
                   <td className="px-5 py-4">{transaction.quantity}</td>
                   <td className="px-5 py-4">{transaction.detail}</td>
                 </tr>
               ))}
               {filteredTransactions.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="px-5 py-10 text-center text-slate-500">
+                  <td colSpan={6} className="px-5 py-10 text-center text-slate-500">
                     {transactions.length === 0
                       ? 'No transactions recorded yet.'
                       : 'No transactions match your search or filters.'}
@@ -1770,7 +1955,7 @@ function App() {
               {showMoney && (
               <div className={card}>
                 <h3 className={heading}>Profit / Loss Overview</h3>
-                <p className={`${muted} mt-1`}>Based on recorded stock-out transactions.</p>
+                <p className={`${muted} mt-1`}>Includes Sale transactions with saved price snapshots. Older records and non-sale stock-outs are excluded.</p>
                 <p className={`mt-5 text-3xl font-bold ${profit >= 0 ? 'text-green-600' : 'text-red-600'}`}>
                   {money((profit) * factor, currency)}
                 </p>
@@ -1856,11 +2041,10 @@ function App() {
             </div>
 
             <div className="flex flex-wrap gap-3">
-              {allowedPages.includes('Stock In') && (
-                <button onClick={() => setPage('Stock In')} className={buttonPrimary}><ArrowDownToLine size={16} /> Stock In</button>
-              )}
-              {allowedPages.includes('Stock Out') && (
-                <button onClick={() => setPage('Stock Out')} className={buttonSecondary}><ArrowUpFromLine size={16} /> Stock Out</button>
+              {allowedPages.includes('Transfer Type') && (
+                <button onClick={() => setPage('Transfer Type')} className={buttonPrimary}>
+                  <ArrowLeftRight size={16} /> Transfer Type
+                </button>
               )}
               {can.manageItems && (
                 <button onClick={openAddItem} className={buttonSecondary}><Plus size={16} /> Add New Item</button>
@@ -1902,20 +2086,43 @@ function App() {
       case 'Items':
         return ItemTable()
 
-      case 'Stock In':
-        return MovementForm({ type: 'Stock In' })
-
-      case 'Stock Out':
-        return MovementForm({ type: 'Stock Out' })
-
-      case 'Transfers':
+      case 'Transfer Type':
         return (
           <div className="space-y-5">
             <div>
-              <h2 className={heading}>Stock Transfers</h2>
-              <p className={muted}>Record stock movements between locations.</p>
+              <h2 className={heading}>Transfer Type</h2>
+              <p className={muted}>
+                Record incoming stock, outgoing stock, or transfers between warehouses.
+              </p>
             </div>
-            {MovementForm({ type: 'Transfer' })}
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedMovementType('Stock In')}
+                className={selectedMovementType === 'Stock In' ? buttonPrimary : buttonSecondary}
+              >
+                <ArrowDownToLine size={16} /> Stock In
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedMovementType('Stock Out')}
+                className={selectedMovementType === 'Stock Out' ? buttonPrimary : buttonSecondary}
+              >
+                <ArrowUpFromLine size={16} /> Stock Out
+              </button>
+              {role !== 'Staff' && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedMovementType('Transfer')}
+                  className={selectedMovementType === 'Transfer' ? buttonPrimary : buttonSecondary}
+                >
+                  <ArrowLeftRight size={16} /> Transfer
+                </button>
+              )}
+            </div>
+
+            {MovementForm({ type: selectedMovementType })}
             {TransactionsTable()}
           </div>
         )
@@ -1926,13 +2133,8 @@ function App() {
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h2 className={heading}>Categories</h2>
-                <p className={muted}>Organise your inventory into categories and subcategories.</p>
+                <p className={muted}>Create and organise the main categories for your inventory.</p>
               </div>
-              {can.manageCategories && (
-                <button onClick={() => openSubForm()} className={buttonSecondary}>
-                  <Layers size={16} /> SubCategories
-                </button>
-              )}
             </div>
 
             {can.manageCategories ? (
@@ -1962,7 +2164,9 @@ function App() {
                       onChange={event => setCategoryForm({ ...categoryForm, description: event.target.value })}
                     />
                   </div>
-                  <button type="submit" className={buttonPrimary}><Plus size={16} /> Add Category</button>
+                  <button type="submit" className={buttonPrimary}>
+                    <Plus size={16} /> Add Category
+                  </button>
                 </form>
               </div>
             ) : (
@@ -1970,66 +2174,110 @@ function App() {
             )}
 
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {categories.map(category => {
-                const children = subCategories.filter(sub => sub.categoryId === category.id)
-                return (
-                  <div key={category.id} className={card}>
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="font-semibold text-slate-900 dark:text-white">{category.name}</p>
-                        <p className={muted}>
-                          {items.filter(item => item.category === category.name).length} items
-                        </p>
-                        {category.description && (
-                          <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">{category.description}</p>
-                        )}
-                      </div>
-                      {can.manageCategories && (
-                        <button onClick={() => deleteCategory(category)} className="rounded-lg p-2 text-red-500 hover:bg-red-50 dark:hover:bg-slate-800" title="Delete category">
-                          <Trash2 size={17} />
-                        </button>
+              {categories.map(category => (
+                <div key={category.id} className={card}>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-900 dark:text-white">{category.name}</p>
+                      <p className={muted}>
+                        {items.filter(item => item.category === category.name).length} items
+                      </p>
+                      {category.description && (
+                        <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">{category.description}</p>
                       )}
                     </div>
-
-                    <div className="mt-4 border-t border-slate-100 pt-3 dark:border-slate-800">
-                      <div className="mb-2 flex items-center justify-between">
-                        <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                          Subcategories ({children.length})
-                        </p>
-                        {can.manageCategories && (
-                          <button onClick={() => openSubForm(category.id)} className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-700">
-                            <Plus size={13} /> Add
-                          </button>
-                        )}
-                      </div>
-                      {children.length === 0 ? (
-                        <p className="text-xs text-slate-400">No subcategories yet.</p>
-                      ) : (
-                        <ul className="space-y-1.5">
-                          {children.map(sub => (
-                            <li key={sub.id} className="flex items-start justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 dark:bg-slate-800">
-                              <div className="min-w-0">
-                                <p className="text-sm font-medium text-slate-800 dark:text-white">{sub.name}</p>
-                                {sub.description && <p className="text-xs text-slate-500 dark:text-slate-400">{sub.description}</p>}
-                              </div>
-                              {can.manageCategories && (
-                                <button onClick={() => deleteSubCategory(sub)} className="shrink-0 text-red-500 hover:text-red-600" title="Delete subcategory">
-                                  <Trash2 size={14} />
-                                </button>
-                              )}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
+                    {can.manageCategories && (
+                      <button
+                        onClick={() => deleteCategory(category)}
+                        className="rounded-lg p-2 text-red-500 hover:bg-red-50 dark:hover:bg-slate-800"
+                        title="Delete category"
+                      >
+                        <Trash2 size={17} />
+                      </button>
+                    )}
                   </div>
-                )
-              })}
+                </div>
+              ))}
               {categories.length === 0 && <p className={muted}>No categories yet.</p>}
             </div>
           </div>
         )
 
+      case 'Subcategories':
+        return (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className={heading}>Subcategories</h2>
+                <p className={muted}>Manage subcategories and the main categories they belong to.</p>
+              </div>
+              {can.manageCategories && (
+                <button onClick={() => openSubForm()} className={buttonPrimary}>
+                  <Plus size={16} /> Add Subcategory
+                </button>
+              )}
+            </div>
+
+            {!can.manageCategories && (
+              <p className={muted}>Your role ({role}) can view subcategories but not change them.</p>
+            )}
+
+            <div className={card}>
+              {subCategories.length === 0 ? (
+                <p className={muted}>No subcategories yet. Create a category first, then add a subcategory.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500 dark:border-slate-700">
+                        <th className="px-3 py-3 font-semibold">Subcategory</th>
+                        <th className="px-3 py-3 font-semibold">Parent Category</th>
+                        <th className="px-3 py-3 font-semibold">Items</th>
+                        {can.manageCategories && <th className="px-3 py-3 text-right font-semibold">Actions</th>}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {subCategories.map(sub => {
+                        const parent = categories.find(category => category.id === sub.categoryId)
+                        const itemCount = items.filter(item =>
+                          item.category === parent?.name && item.subCategory === sub.name
+                        ).length
+
+                        return (
+                          <tr key={sub.id} className="border-b border-slate-100 last:border-0 dark:border-slate-800">
+                            <td className="px-3 py-4">
+                              <p className="font-medium text-slate-900 dark:text-white">{sub.name}</p>
+                              {sub.description && (
+                                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{sub.description}</p>
+                              )}
+                            </td>
+                            <td className="px-3 py-4 text-slate-600 dark:text-slate-300">
+                              {parent?.name || 'Unassigned'}
+                            </td>
+                            <td className="px-3 py-4 text-slate-600 dark:text-slate-300">
+                              {itemCount}
+                            </td>
+                            {can.manageCategories && (
+                              <td className="px-3 py-4 text-right">
+                                <button
+                                  onClick={() => deleteSubCategory(sub)}
+                                  className="rounded-lg p-2 text-red-500 hover:bg-red-50 dark:hover:bg-slate-800"
+                                  title="Delete subcategory"
+                                >
+                                  <Trash2 size={16} />
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )
       case 'Inventory': {
         const totalInventoryUnits = inventoryRecords.reduce(
           (total, record) => total + record.quantity,
@@ -2357,8 +2605,9 @@ function App() {
                 <h3 className={`${heading} mb-4`}>Add Supplier</h3>
                 <form onSubmit={addSupplier} className="grid gap-3 sm:grid-cols-2">
                   <input className={inputClass} placeholder="Supplier name" value={supplierForm.name} onChange={event => setSupplierForm({ ...supplierForm, name: event.target.value })} required />
-                  <input className={inputClass} placeholder="Phone / Contact" value={supplierForm.contact} onChange={event => setSupplierForm({ ...supplierForm, contact: event.target.value })} />
-                  <input className={inputClass} type="email" placeholder="Email address" value={supplierForm.email} onChange={event => setSupplierForm({ ...supplierForm, email: event.target.value })} />
+                  <input className={inputClass} placeholder="Phone / Contact (optional)" value={supplierForm.contact} onChange={event => setSupplierForm({ ...supplierForm, contact: event.target.value })} />
+                  <input className={inputClass} type="email" placeholder="Email address (optional)" value={supplierForm.email} onChange={event => setSupplierForm({ ...supplierForm, email: event.target.value })} />
+                  <input className={inputClass} placeholder="Physical address (optional)" value={supplierForm.address} onChange={event => setSupplierForm({ ...supplierForm, address: event.target.value })} />
                   <button type="submit" className={buttonPrimary}><Plus size={16} /> Add Supplier</button>
                 </form>
               </div>
@@ -2370,6 +2619,7 @@ function App() {
                     <p className="font-semibold text-slate-900 dark:text-white">{supplier.name}</p>
                     <p className={muted}>{supplier.contact || 'No contact added'}</p>
                     <p className={muted}>{supplier.email || 'No email added'}</p>
+                    <p className={muted}>{supplier.address || 'No address added'}</p>
                   </div>
                   {can.manageSuppliers && (
                     <button onClick={() => deleteSupplier(supplier.id)} className="rounded-lg p-2 text-red-500 hover:bg-red-50 dark:hover:bg-slate-800"><Trash2 size={17} /></button>
@@ -2505,14 +2755,13 @@ function App() {
 
             {!isDemoMode() && (
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-300">
-                Employee account creation is currently enabled in Presentation Demo only.
-                The production employee-creation endpoint has not yet been confirmed.
+                Production employee creation is currently disabled for safety. It can be enabled after the backend integration has been tested and approved.
               </div>
             )}
 
             <div className={card}>
               <h3 className={`${heading} mb-1`}>Create Employee Account</h3>
-              <p className={`${muted} mb-5`}>Create a company login for a Staff member or Warehouse Manager.</p>
+              <p className={`${muted} mb-5`}>Create a company login for an Admin, Staff member or Warehouse Manager.</p>
 
               <form onSubmit={handleCreateEmployee} className="grid gap-4 md:grid-cols-2">
                 <div>
@@ -2561,6 +2810,7 @@ function App() {
                     value={employeeRole}
                     onChange={event => setEmployeeRole(event.target.value as ApiRole)}
                   >
+                    <option value="Admin">Admin</option>
                     <option value="Staff">Staff</option>
                     <option value="Warehouse Manager">Warehouse Manager</option>
                   </select>
@@ -2574,8 +2824,8 @@ function App() {
                     className={inputClass}
                     value={employeePassword}
                     onChange={event => setEmployeePassword(event.target.value)}
-                    placeholder="At least 6 characters"
-                    minLength={6}
+                    placeholder="At least 8 characters"
+                    minLength={8}
                     autoComplete="new-password"
                     required
                   />
@@ -2586,7 +2836,11 @@ function App() {
                   <button
                     type="submit"
                     className={buttonPrimary}
-                    disabled={employeeLoading || !isDemoMode()}
+                    disabled={
+                      employeeLoading ||
+                      (!isDemoMode() &&
+                        import.meta.env.VITE_ENABLE_EMPLOYEE_CREATION !== 'true')
+                    }
                   >
                     <Plus size={17} />
                     {employeeLoading ? 'Creating Account...' : 'Create Employee Account'}
@@ -2648,7 +2902,11 @@ function App() {
           </div>
         )
       case 'AI Assistant':
-        return <AIAssistant items={items} dark={dark} />
+        return (
+          <Suspense fallback={<div className="p-6 text-sm text-slate-500">Loading AI Assistant...</div>}>
+            <AIAssistant items={items} dark={dark} />
+          </Suspense>
+        )
 
       case 'Upgrade':
         return (
@@ -2772,10 +3030,11 @@ function App() {
       <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-10 dark:bg-slate-950">
         <div className="w-full max-w-md">
           <div className="mb-7 text-center">
-            <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-600 text-white shadow-lg shadow-blue-200 dark:shadow-none">
-              <Boxes size={30} />
-            </div>
-            <h1 className="text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">TinyDepot</h1>
+            <img
+              src="/images/tinydepot-logo.webp"
+              alt="TinyDepot"
+              className="mx-auto mb-3 h-24 max-w-[260px] object-contain"
+            />
             <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Inventory management made simple.</p>
           </div>
 
@@ -2858,12 +3117,12 @@ function App() {
   return (
     <div className="flex min-h-screen bg-slate-50 text-slate-800 dark:bg-slate-950 dark:text-slate-100">
       <aside className="hidden w-64 shrink-0 flex-col bg-slate-950 px-4 py-6 text-white lg:flex">
-        <div className="mb-8 flex items-center gap-3 px-2">
-          <div className="rounded-xl bg-blue-600 p-2.5"><Boxes size={23} /></div>
-          <div>
-            <h1 className="text-xl font-bold">TinyDepot</h1>
-            <p className="text-xs text-slate-400">Inventory Management</p>
-          </div>
+        <div className="mb-8 flex items-center px-2">
+          <img
+            src="/images/tinydepot-logo.webp"
+            alt="TinyDepot"
+            className="h-12 w-full object-contain object-left"
+          />
         </div>
 
         <p className="mb-3 px-3 text-xs font-semibold uppercase tracking-wider text-slate-500">Workspace</p>
@@ -3019,7 +3278,7 @@ function App() {
             className="border-b border-amber-300 bg-amber-50 px-4 py-3 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
           >
             <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-2 text-sm">
-              <strong className="font-bold">PRESENTATION DEMO — SAMPLE DATA</strong>
+              <strong className="font-bold">PRESENTATION DEMO â€” SAMPLE DATA</strong>
               <span>
                 Changes are stored in this browser only and do not affect the live database.
               </span>
@@ -3065,7 +3324,7 @@ function App() {
               <div>
                 <label className={labelClass}>SKU</label>
                 <input className={inputClass} value={itemForm.sku} onChange={event => setItemForm({ ...itemForm, sku: event.target.value })} placeholder="TD-009" required />
-                <BarcodePreview value={itemForm.sku} />
+                <Suspense fallback={<p className="text-xs text-slate-400">Loading barcode preview...</p>}><BarcodePreview value={itemForm.sku} /></Suspense>
               </div>
               <div>
                 <label className={labelClass}>Category</label>
@@ -3090,6 +3349,21 @@ function App() {
                   {subOptionsForItem.map(sub => <option key={sub.id} value={sub.name}>{sub.name}</option>)}
                 </select>
               </div>
+              <div className="sm:col-span-2">
+                <label className={labelClass}>
+                  Supplier <span className="text-xs font-normal text-slate-400">(optional)</span>
+                </label>
+                <select
+                  className={inputClass}
+                  value={itemForm.supplierId}
+                  onChange={event => setItemForm({ ...itemForm, supplierId: event.target.value })}
+                >
+                  <option value="">No supplier assigned</option>
+                  {suppliers.map(supplier => (
+                    <option key={supplier.id} value={supplier.id}>{supplier.name}</option>
+                  ))}
+                </select>
+              </div>
               <div>
                 <label className={labelClass}>Quantity</label>
                 <input type="number" min="0" className={inputClass} value={itemForm.quantity} onChange={event => setItemForm({ ...itemForm, quantity: event.target.value })} required />
@@ -3099,11 +3373,7 @@ function App() {
                 <input type="number" min="0" className={inputClass} value={itemForm.minimum} onChange={event => setItemForm({ ...itemForm, minimum: event.target.value })} required />
               </div>
               <div>
-                <label className={labelClass}>Selling Price ({currency})</label>
-                <input type="number" min="0" step="0.01" className={inputClass} value={itemForm.price} onChange={event => setItemForm({ ...itemForm, price: event.target.value })} required />
-              </div>
-              <div>
-                <label className={labelClass}>Purchase Cost ({currency})</label>
+                <label className={labelClass}>Purchase Price ({currency})</label>
                 <input type="number" min="0" step="0.01" className={inputClass} value={itemForm.cost} onChange={event => setItemForm({ ...itemForm, cost: event.target.value })} required />
               </div>
               <div className="mt-2 flex justify-end gap-3 sm:col-span-2">
@@ -3185,3 +3455,5 @@ function App() {
 }
 
 export default App
+
+

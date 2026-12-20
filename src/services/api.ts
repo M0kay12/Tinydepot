@@ -1,4 +1,4 @@
-import { demoRequest, isDemoMode } from './demoApi'
+﻿import { demoRequest, isDemoMode } from './demoApi'
 
 // All TinyDepot backend calls are kept in this file.
 // This application uses the real TinyDepot backend only.
@@ -11,6 +11,8 @@ export type ApiRole =
   | 'Admin'
   | 'Staff'
   | 'Warehouse Manager'
+
+type BackendRole = 'ADMIN' | 'STAFF' | 'WAREHOUSE_MANAGER'
 
 export type ApiUser = {
   id: string
@@ -40,8 +42,15 @@ export type ApiProduct = {
   barcode: string
   description?: string | null
   price?: number
+  purchasePrice?: number
   subCategoryId: string
   subCategoryName?: string
+  supplierId?: string | null
+  supplier?: {
+    name?: string
+    email?: string | null
+    phone?: string | null
+  } | null
 }
 
 export type ApiWarehouse = {
@@ -53,6 +62,13 @@ export type ApiWarehouse = {
 
 export type ApiSupplier = {
   id: string
+  name: string
+  phone?: string | null
+  email?: string | null
+  address?: string | null
+}
+
+export type SupplierBody = {
   name: string
   phone?: string | null
   email?: string | null
@@ -81,7 +97,22 @@ export type ApiInventoryTransaction = {
   quantity: number
   createdAt: string
   updatedAt?: string
+  stockOutReason?: 'SALE' | 'DAMAGED' | 'LOST' | 'INTERNAL_USE' | null
+  unitSellingPrice?: number | null
+  unitPurchasePrice?: number | null
   inventory?: {
+    id?: string
+    quantity?: number
+    product?: {
+      id?: string
+      name?: string
+    }
+    warehouse?: {
+      id?: string
+      name?: string
+    }
+  }
+  destinationInventory?: {
     id?: string
     quantity?: number
     product?: {
@@ -100,6 +131,8 @@ export type ProductBody = {
   barcode: string
   description?: string
   price?: number
+  purchasePrice?: number
+  supplierId?: string | null
 }
 
 export type WarehouseBody = {
@@ -114,8 +147,10 @@ export type CreateInventoryBody = {
 }
 
 export type CreateInventoryTransactionBody = {
-  transactionType: 'IN' | 'OUT'
+  transactionType: 'STOCK_IN' | 'STOCK_OUT' | 'TRANSFER'
   quantity: number
+  destinationWarehouseId?: string
+  stockOutReason?: 'SALE' | 'DAMAGED' | 'LOST' | 'INTERNAL_USE'
 }
 
 export type UpdateAccountBody = {
@@ -130,6 +165,7 @@ type RegisterBody = {
   lastName: string
   email: string
   password: string
+  role?: BackendRole
 }
 
 // ---------------------------------------------------------------------------
@@ -194,6 +230,7 @@ const asList = <T,>(data: any): T[] => {
     'data',
     'items',
     'users',
+    'allUsers',
     'products',
     'allProducts',
     'warehouses',
@@ -226,14 +263,19 @@ const unwrap = <T,>(data: any): T =>
     data?.data ??
     data?.product ??
     data?.productFound ??
+    data?.newProduct ??
+    data?.updatedProduct ??
     data?.warehouse ??
     data?.warehouseFound ??
     data?.supplier ??
     data?.supplierFound ??
+    data?.newSupplier ??
+    data?.updatedSupplier ??
     data?.inventory ??
     data?.inventoryFound ??
     data?.user ??
     data?.userFound ??
+    data?.newUser ??
     data
   ) as T
 
@@ -246,6 +288,18 @@ const normalizeProduct = (product: any): ApiProduct => ({
     product.price === null || product.price === undefined
       ? undefined
       : Number(product.price),
+  purchasePrice:
+    product.purchasePrice === null || product.purchasePrice === undefined
+      ? undefined
+      : Number(product.purchasePrice),
+  supplierId: product.supplierId ?? product.supplier?.id ?? null,
+  supplier: product.supplier
+    ? {
+        name: product.supplier.name ?? '',
+        email: product.supplier.email ?? null,
+        phone: product.supplier.phone ?? null
+      }
+    : null,
   subCategoryId:
     product.subCategoryId ??
     product.subcategoryId ??
@@ -293,6 +347,13 @@ const normalizeTransaction = (
   quantity: Number(transaction.quantity ?? 0),
   createdAt: transaction.createdAt ?? '',
   updatedAt: transaction.updatedAt,
+  stockOutReason: transaction.stockOutReason ?? null,
+  unitSellingPrice: transaction.unitSellingPrice == null
+    ? null
+    : Number(transaction.unitSellingPrice),
+  unitPurchasePrice: transaction.unitPurchasePrice == null
+    ? null
+    : Number(transaction.unitPurchasePrice),
   inventory: transaction.inventory
     ? {
         id: transaction.inventory.id,
@@ -307,6 +368,24 @@ const normalizeTransaction = (
           ? {
               id: transaction.inventory.warehouse.id,
               name: transaction.inventory.warehouse.name
+            }
+          : undefined
+      }
+    : undefined,
+  destinationInventory: transaction.destinationInventory
+    ? {
+        id: transaction.destinationInventory.id,
+        quantity: transaction.destinationInventory.quantity,
+        product: transaction.destinationInventory.product
+          ? {
+              id: transaction.destinationInventory.product.id,
+              name: transaction.destinationInventory.product.name
+            }
+          : undefined,
+        warehouse: transaction.destinationInventory.warehouse
+          ? {
+              id: transaction.destinationInventory.warehouse.id,
+              name: transaction.destinationInventory.warehouse.name
             }
           : undefined
       }
@@ -349,14 +428,35 @@ export const api = {
     password: string
     role: ApiRole
   }): Promise<ApiUser> => {
-    if (!isDemoMode()) {
-      throw new Error('Employee account creation is not connected to the production API yet.')
+    if (isDemoMode()) {
+      return unwrap<ApiUser>(
+        await request<any>('/users', {
+          method: 'POST',
+          body: JSON.stringify(body)
+        })
+      )
     }
 
-    return request<ApiUser>('/users', {
-      method: 'POST',
-      body: JSON.stringify(body)
-    })
+
+    const role: BackendRole =
+      body.role === 'Admin'
+        ? 'ADMIN'
+        : body.role === 'Warehouse Manager'
+          ? 'WAREHOUSE_MANAGER'
+          : 'STAFF'
+
+    return unwrap<ApiUser>(
+      await request<any>('/auth/register', {
+        method: 'POST',
+        body: JSON.stringify({
+          firstName: body.firstName,
+          lastName: body.lastName,
+          email: body.email,
+          password: body.password,
+          role
+        } satisfies RegisterBody)
+      })
+    )
   },
 
   updateUserRole: (
@@ -368,7 +468,7 @@ export const api = {
 
     return Promise.reject(
       new Error(
-        'The documented backend API does not provide an endpoint to change another user’s role.'
+        'The documented backend API does not provide an endpoint to change another userâ€™s role.'
       )
     )
   },
@@ -440,29 +540,32 @@ export const api = {
       })
   },
 
-  // Keep the existing signature for App.tsx compatibility.
-  // Product creation still needs supplier ID integration.
+  // Product creation supports an optional supplier.
 
   addProduct: async (
     subcategoryId: string,
     body: ProductBody
   ): Promise<ApiProduct> =>
-    unwrap<ApiProduct>(
-      await request<any>(`/subCategories/${subcategoryId}/products`, {
-        method: 'POST',
-        body: JSON.stringify(body)
-      })
+    normalizeProduct(
+      unwrap<any>(
+        await request<any>(`/subCategories/${subcategoryId}/products`, {
+          method: 'POST',
+          body: JSON.stringify(body)
+        })
+      )
     ),
 
   updateProduct: async (
     id: string,
     body: Partial<ProductBody>
   ): Promise<ApiProduct> =>
-    unwrap<ApiProduct>(
-      await request<any>(`/products/${id}`, {
-        method: 'PATCH',
-        body: JSON.stringify(body)
-      })
+    normalizeProduct(
+      unwrap<any>(
+        await request<any>(`/products/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(body)
+        })
+      )
     ),
 
   deleteProduct: (id: string): Promise<unknown> =>
@@ -506,10 +609,32 @@ export const api = {
   deleteAllWarehouses: (): Promise<unknown> =>
     request('/warehouses', { method: 'DELETE' }),
 
-  // Suppliers - read operations
+  // Suppliers
 
   getSuppliers: async (): Promise<ApiSupplier[]> =>
     asList<ApiSupplier>(await request<any>('/suppliers')),
+
+  createSupplier: async (body: SupplierBody): Promise<ApiSupplier> =>
+    unwrap<ApiSupplier>(
+      await request<any>('/suppliers', {
+        method: 'POST',
+        body: JSON.stringify(body)
+      })
+    ),
+
+  updateSupplier: async (
+    id: string,
+    body: Partial<SupplierBody>
+  ): Promise<ApiSupplier> =>
+    unwrap<ApiSupplier>(
+      await request<any>(`/suppliers/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(body)
+      })
+    ),
+
+  deleteSupplier: (id: string): Promise<unknown> =>
+    request(`/suppliers/${id}`, { method: 'DELETE' }),
 
   // Inventory
 
@@ -582,3 +707,4 @@ export const api = {
       .map(normalizeTransaction)
   }
 }
+

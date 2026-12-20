@@ -1,4 +1,4 @@
-type DemoRecord = Record<string, any>
+﻿type DemoRecord = Record<string, any>
 
 type DemoData = {
   user: DemoRecord | null
@@ -39,14 +39,14 @@ const seedData = (): DemoData => {
   ]
 
   const products = [
-    { id: '1', name: 'Mechanical Keyboard', barcode: 'TD-001', price: 1200, subCategoryId: 'sub-2' },
-    { id: '2', name: 'Wireless Mouse', barcode: 'TD-002', price: 650, subCategoryId: 'sub-2' },
-    { id: '3', name: 'USB Cable', barcode: 'TD-003', price: 180, subCategoryId: 'sub-3' },
-    { id: '4', name: 'Notebook A5', barcode: 'TD-004', price: 90, subCategoryId: 'sub-4' },
-    { id: '5', name: 'Monitor 24 inch', barcode: 'TD-005', price: 4200, subCategoryId: 'sub-1' },
-    { id: '6', name: 'Printer Ink Black', barcode: 'TD-006', price: 750, subCategoryId: 'sub-5' },
-    { id: '7', name: 'Laptop Stand', barcode: 'TD-007', price: 950, subCategoryId: 'sub-2' },
-    { id: '8', name: 'HDMI Cable 2m', barcode: 'TD-008', price: 250, subCategoryId: 'sub-3' }
+    { id: '1', name: 'Mechanical Keyboard', barcode: 'TD-001', price: 1200, purchasePrice: 800, subCategoryId: 'sub-2' },
+    { id: '2', name: 'Wireless Mouse', barcode: 'TD-002', price: 650, purchasePrice: 400, subCategoryId: 'sub-2' },
+    { id: '3', name: 'USB Cable', barcode: 'TD-003', price: 180, purchasePrice: 100, subCategoryId: 'sub-3' },
+    { id: '4', name: 'Notebook A5', barcode: 'TD-004', price: 90, purchasePrice: 45, subCategoryId: 'sub-4' },
+    { id: '5', name: 'Monitor 24 inch', barcode: 'TD-005', price: 4200, purchasePrice: 3000, subCategoryId: 'sub-1' },
+    { id: '6', name: 'Printer Ink Black', barcode: 'TD-006', price: 750, purchasePrice: 450, subCategoryId: 'sub-5' },
+    { id: '7', name: 'Laptop Stand', barcode: 'TD-007', price: 950, purchasePrice: 600, subCategoryId: 'sub-2' },
+    { id: '8', name: 'HDMI Cable 2m', barcode: 'TD-008', price: 250, purchasePrice: 140, subCategoryId: 'sub-3' }
   ]
 
   const warehouses = [
@@ -127,6 +127,15 @@ const readData = (): DemoData => {
       ...defaults,
       ...parsed,
       user: parsed.user === undefined ? null : parsed.user,
+      products: Array.isArray(parsed.products)
+        ? parsed.products.map(product => ({
+            ...product,
+            purchasePrice: product.purchasePrice ?? 0
+          }))
+        : defaults.products,
+      transactions: Array.isArray(parsed.transactions)
+        ? parsed.transactions
+        : defaults.transactions,
       accounts: Array.isArray(parsed.accounts)
         ? parsed.accounts
         : [{ ...demoUser, password: 'Demo123!' }]
@@ -204,12 +213,12 @@ export async function demoRequest<T = unknown>(path: string, options: RequestIni
       throw new Error('First name, last name and email are required.')
     }
 
-    if (password.length < 6) {
-      throw new Error('The employee password must contain at least 6 characters.')
+    if (password.length < 8 || password.length > 30) {
+      throw new Error('The employee password must contain between 8 and 30 characters.')
     }
 
-    if (!['STAFF', 'WAREHOUSE_MANAGER'].includes(role)) {
-      throw new Error('Employees can only be Staff or Warehouse Manager.')
+    if (!['ADMIN', 'STAFF', 'WAREHOUSE_MANAGER'].includes(role)) {
+      throw new Error('Choose Admin, Staff or Warehouse Manager.')
     }
 
     if (data.accounts.some(item => String(item.email).toLowerCase() === email)) {
@@ -231,7 +240,15 @@ export async function demoRequest<T = unknown>(path: string, options: RequestIni
     result = safeAccount
   } else if (route === '/users/me' && method === 'PATCH') {
     if (!data.user) throw new Error('You are not signed in.')
-    data.user = { ...data.user, ...body }
+
+    const updates: Record<string, unknown> = {}
+
+    if (body.firstName !== undefined) updates.firstName = body.firstName
+    if (body.lastName !== undefined) updates.lastName = body.lastName
+    if (body.email !== undefined) updates.email = body.email
+    if (body.password !== undefined) updates.password = body.password
+
+    data.user = { ...data.user, ...updates }
     result = data.user
   } else if (route === '/users/me' && method === 'DELETE') {
     result = { message: 'Demo account operation completed.' }
@@ -262,21 +279,31 @@ export async function demoRequest<T = unknown>(path: string, options: RequestIni
   } else if (parts[0] === 'subCategories' && parts[2] === 'products' && method === 'GET') {
     result = data.products.filter(item => item.subCategoryId === parts[1])
   } else if (parts[0] === 'subCategories' && parts[2] === 'products' && method === 'POST') {
+    if (!data.user || !['ADMIN', 'WAREHOUSE_MANAGER'].includes(data.user.role)) {
+      throw new Error('Only Admin and Warehouse Manager users can create products.')
+    }
     result = {
       id: 'demo-product-' + Date.now(),
       subCategoryId: parts[1],
-      ...body
+      ...body,
+      purchasePrice: body.purchasePrice ?? 0
     }
     data.products.push(result)
   } else if (parts[0] === 'subCategories' && parts[2] === 'products' && method === 'DELETE') {
     data.products = data.products.filter(item => item.subCategoryId !== parts[1])
     result = { message: 'Products deleted.' }
   } else if (parts[0] === 'products' && parts.length === 2 && method === 'PATCH') {
+    if (!data.user || !['ADMIN', 'WAREHOUSE_MANAGER'].includes(data.user.role)) {
+      throw new Error('Only Admin and Warehouse Manager users can update products.')
+    }
     const product = data.products.find(item => item.id === parts[1])
     if (!product) throw new Error('Demo product not found.')
     Object.assign(product, body)
     result = product
   } else if (parts[0] === 'products' && parts.length === 2 && method === 'DELETE') {
+    if (!data.user || data.user.role !== 'ADMIN') {
+      throw new Error('Only an Admin can delete products.')
+    }
     data.products = data.products.filter(item => item.id !== parts[1])
     data.inventories = data.inventories.filter(item => item.product?.id !== parts[1])
     result = { message: 'Product deleted.' }
@@ -301,26 +328,244 @@ export async function demoRequest<T = unknown>(path: string, options: RequestIni
     data.inventories = data.inventories.filter(item => item.warehouse?.id !== parts[1])
     result = { message: 'Warehouse deleted.' }
   } else if (route === '/suppliers' && method === 'GET') {
+    if (!data.user || !['ADMIN', 'WAREHOUSE_MANAGER'].includes(data.user.role)) {
+      throw new Error('Only Admin and Warehouse Manager users can view suppliers.')
+    }
+
     result = data.suppliers
+  } else if (route === '/suppliers' && method === 'POST') {
+    if (!data.user || data.user.role !== 'ADMIN') {
+      throw new Error('Only an Admin can create suppliers.')
+    }
+
+    const name = String(body.name || '').trim()
+    const phone = String(body.phone || '').trim()
+    const email = String(body.email || '').trim().toLowerCase()
+    const address = String(body.address || '').trim()
+
+    if (!name) throw new Error('Supplier name is required.')
+
+    if (email && data.suppliers.some(item =>
+      String(item.email || '').toLowerCase() === email
+    )) {
+      throw new Error('A supplier with this email already exists.')
+    }
+
+    if (phone && data.suppliers.some(item =>
+      String(item.phone || '').trim() === phone
+    )) {
+      throw new Error('A supplier with this phone number already exists.')
+    }
+
+    result = {
+      id: 'demo-supplier-' + Date.now(),
+      name,
+      phone: phone || null,
+      email: email || null,
+      address: address || null,
+      createdAt: now,
+      updatedAt: now
+    }
+
+    data.suppliers.push(result)
+  } else if (parts[0] === 'suppliers' && parts.length === 2 && method === 'PATCH') {
+    if (!data.user || data.user.role !== 'ADMIN') {
+      throw new Error('Only an Admin can update suppliers.')
+    }
+
+    const supplier = data.suppliers.find(item => item.id === parts[1])
+    if (!supplier) throw new Error('Demo supplier not found.')
+
+    const name = body.name === undefined ? supplier.name : String(body.name || '').trim()
+    const phone = body.phone === undefined ? supplier.phone : String(body.phone || '').trim()
+    const email = body.email === undefined
+      ? supplier.email
+      : String(body.email || '').trim().toLowerCase()
+    const address = body.address === undefined
+      ? supplier.address
+      : String(body.address || '').trim()
+
+    if (!name) throw new Error('Supplier name is required.')
+
+    if (email && data.suppliers.some(item =>
+      item.id !== supplier.id &&
+      String(item.email || '').toLowerCase() === email
+    )) {
+      throw new Error('A supplier with this email already exists.')
+    }
+
+    if (phone && data.suppliers.some(item =>
+      item.id !== supplier.id &&
+      String(item.phone || '').trim() === phone
+    )) {
+      throw new Error('A supplier with this phone number already exists.')
+    }
+
+    Object.assign(supplier, {
+      name,
+      phone: phone || null,
+      email: email || null,
+      address: address || null,
+      updatedAt: now
+    })
+
+    result = supplier
+  } else if (parts[0] === 'suppliers' && parts.length === 2 && method === 'DELETE') {
+    if (!data.user || data.user.role !== 'ADMIN') {
+      throw new Error('Only an Admin can delete suppliers.')
+    }
+
+    const supplier = data.suppliers.find(item => item.id === parts[1])
+    if (!supplier) throw new Error('Demo supplier not found.')
+
+    data.suppliers = data.suppliers.filter(item => item.id !== parts[1])
+
+    // Keep demo products even when their optional supplier is deleted.
+    data.products = data.products.map(product =>
+      product.supplierId === parts[1]
+        ? { ...product, supplierId: null, supplier: null }
+        : product
+    )
+
+    result = { message: 'Supplier deleted.' }
   } else if (route === '/inventories' && method === 'GET') {
     result = data.inventories
   } else if (parts[0] === 'inventories' && parts[2] === 'inventoryTransactions' && method === 'GET') {
-    result = data.transactions.filter(item => item.inventory?.id === parts[1])
+    result = data.transactions.filter(item =>
+      item.inventory?.id === parts[1] ||
+      item.destinationInventory?.id === parts[1]
+    )
   } else if (parts[0] === 'inventories' && parts[2] === 'inventoryTransactions' && method === 'POST') {
     const inventory = data.inventories.find(item => item.id === parts[1])
     if (!inventory) throw new Error('Demo inventory not found.')
-    if (body.transactionType === 'OUT' && inventory.quantity < body.quantity) {
-      throw new Error('There is not enough stock in this warehouse.')
+
+    const quantity = Number(body.quantity)
+    if (!Number.isInteger(quantity) || quantity <= 0) {
+      throw new Error('Enter a valid positive whole-number quantity.')
     }
-    inventory.quantity += body.transactionType === 'IN' ? body.quantity : -body.quantity
+
+    const transactionType =
+      body.transactionType === 'IN' ? 'STOCK_IN' :
+      body.transactionType === 'OUT' ? 'STOCK_OUT' :
+      body.transactionType
+
+    if (!['STOCK_IN', 'STOCK_OUT', 'TRANSFER'].includes(transactionType)) {
+      throw new Error('Invalid inventory transaction type.')
+    }
+
+    const stockOutReason =
+      typeof body.stockOutReason === 'string'
+        ? body.stockOutReason.toUpperCase()
+        : null
+
+    const validStockOutReasons = ['SALE', 'DAMAGED', 'LOST', 'INTERNAL_USE']
+
+    if (
+      transactionType === 'STOCK_OUT' &&
+      !validStockOutReasons.includes(stockOutReason ?? '')
+    ) {
+      throw new Error('Please select a valid reason for this stock out.')
+    }
+
+    if (transactionType !== 'STOCK_OUT' && stockOutReason !== null) {
+      throw new Error('A stock-out reason can only be used for stock-out transactions.')
+    }
+
+    const stockOutProduct =
+      transactionType === 'STOCK_OUT'
+        ? data.products.find(item =>
+            String(item.id) === String(inventory.product?.id)
+          )
+        : undefined
+
+    if (transactionType === 'STOCK_OUT' && !stockOutProduct) {
+      throw new Error('The source inventory has no linked product.')
+    }
+
+    if (
+      (transactionType === 'STOCK_OUT' || transactionType === 'TRANSFER') &&
+      inventory.quantity < quantity
+    ) {
+      throw new Error('There is not enough stock in the source warehouse.')
+    }
+
+    let destinationInventory: (typeof data.inventories)[number] | undefined
+
+    if (transactionType === 'TRANSFER') {
+      if (!body.destinationWarehouseId) {
+        throw new Error('Please select a destination warehouse.')
+      }
+
+      if (String(body.destinationWarehouseId) === String(inventory.warehouse?.id)) {
+        throw new Error('Source and destination warehouses must be different.')
+      }
+
+      const destinationWarehouse = data.warehouses.find(
+        item => String(item.id) === String(body.destinationWarehouseId)
+      )
+
+      if (!destinationWarehouse) {
+        throw new Error('Destination warehouse not found.')
+      }
+
+      const productId = inventory.product?.id
+      if (!productId) {
+        throw new Error('The source inventory has no linked product.')
+      }
+
+      destinationInventory = data.inventories.find(item =>
+        String(item.product?.id) === String(productId) &&
+        String(item.warehouse?.id) === String(destinationWarehouse.id)
+      )
+
+      if (!destinationInventory) {
+        destinationInventory = {
+          id: 'demo-inventory-' + Date.now(),
+          quantity: 0,
+          threshold: inventory.threshold ?? 5,
+          product: { ...inventory.product },
+          warehouse: {
+            id: destinationWarehouse.id,
+            name: destinationWarehouse.name
+          },
+          createdAt: now,
+          updatedAt: now
+        }
+        data.inventories.push(destinationInventory)
+      }
+    }
+
+    if (transactionType === 'STOCK_IN') {
+      inventory.quantity += quantity
+    } else {
+      inventory.quantity -= quantity
+    }
+
     inventory.updatedAt = now
+
+    if (transactionType === 'TRANSFER' && destinationInventory) {
+      destinationInventory.quantity += quantity
+      destinationInventory.updatedAt = now
+    }
+
     result = {
       id: 'demo-tx-' + Date.now(),
-      transactionType: body.transactionType,
-      quantity: body.quantity,
+      transactionType,
+      quantity,
       createdAt: now,
-      inventory: { ...inventory }
+      ...(transactionType === 'STOCK_OUT'
+        ? {
+            stockOutReason,
+            unitSellingPrice: Number(stockOutProduct!.price ?? 0),
+            unitPurchasePrice: Number(stockOutProduct!.purchasePrice ?? 0)
+          }
+        : {}),
+      inventory: { ...inventory },
+      ...(destinationInventory
+        ? { destinationInventory: { ...destinationInventory } }
+        : {})
     }
+
     data.transactions.unshift(result)
   } else if (route === '/inventoryTransactions' && method === 'GET') {
     result = data.transactions
