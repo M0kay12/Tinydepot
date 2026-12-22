@@ -1,4 +1,4 @@
-﻿type DemoRecord = Record<string, any>
+type DemoRecord = Record<string, any>
 
 type DemoData = {
   user: DemoRecord | null
@@ -150,9 +150,10 @@ const saveData = (data: DemoData): void => {
 }
 
 export const isDemoMode = () =>
-  localStorage.getItem(MODE_KEY) === 'true'
+  import.meta.env.DEV && localStorage.getItem(MODE_KEY) === 'true'
 
 export const enableDemoMode = () => {
+  if (!import.meta.env.DEV) return
   if (!localStorage.getItem(DATA_KEY)) {
     saveData(seedData())
   }

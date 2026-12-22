@@ -1,4 +1,4 @@
-﻿import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent } from 'react'
 import {
   Activity, AlertTriangle, ArrowDownToLine, ArrowLeftRight,
   ArrowUpFromLine, BarChart3, Bell, Boxes,
@@ -74,7 +74,7 @@ const stockOutReasonLabel = (
   if (transaction.stockOutReason === 'DAMAGED') return 'Damaged'
   if (transaction.stockOutReason === 'LOST') return 'Lost'
   if (transaction.stockOutReason === 'INTERNAL_USE') return 'Internal Use'
-  return transaction.type === 'Stock Out' ? 'Legacy / unspecified' : 'â€”'
+  return transaction.type === 'Stock Out' ? 'Legacy / unspecified' : 'ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â'
 }
 
 type Supplier = {
@@ -400,8 +400,8 @@ function App() {
 
   useEffect(() => {
     localStorage.setItem('tinydepot-dark', JSON.stringify(dark))
-    document.documentElement.classList.toggle('dark', dark)
-  }, [dark])
+    document.documentElement.classList.toggle('dark', Boolean(currentUser) && dark)
+  }, [dark, currentUser])
 
   useEffect(() => {
     localStorage.setItem('tinydepot-currency', JSON.stringify(currency))
@@ -631,7 +631,7 @@ function App() {
             ? new Date(transaction.createdAt).toLocaleString()
             : 'Not available',
           detail: type === 'Transfer'
-            ? `From: ${transaction.inventory?.warehouse?.name ?? 'Unknown'} â†’ To: ${transaction.destinationInventory?.warehouse?.name ?? 'Unknown'}`
+            ? `From: ${transaction.inventory?.warehouse?.name ?? 'Unknown'} ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ To: ${transaction.destinationInventory?.warehouse?.name ?? 'Unknown'}`
             : transaction.inventory?.warehouse?.name
               ? `Warehouse: ${transaction.inventory.warehouse.name}`
               : 'Backend transaction'
@@ -667,6 +667,7 @@ function App() {
   }, [currentUser?.email])
 
   const handleDemoLogin = async () => {
+    if (!import.meta.env.DEV) return
     setAuthError('')
     setAuthSuccess('')
     enableDemoMode()
@@ -1554,7 +1555,7 @@ function App() {
   }
 
   const card =
-    'rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900'
+    'rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_8px_24px_rgba(15,23,42,0.045)] transition-all duration-300 hover:-translate-y-0.5 hover:border-blue-200 hover:shadow-lg dark:border-slate-700/80 dark:bg-[#222630] dark:shadow-[0_8px_28px_rgba(0,0,0,0.22)] dark:hover:border-violet-400/40 dark:hover:shadow-[0_0_24px_rgba(139,92,246,0.12)]'
 
   const heading =
     'text-lg font-bold text-slate-900 dark:text-white'
@@ -1578,7 +1579,7 @@ function App() {
       <div className={card}>
         <div className="flex items-center justify-between">
           <p className={muted}>{title}</p>
-          <div className={`rounded-lg p-2 ${color}`}>
+          <div className={`rounded-xl p-2 shadow-sm transition-transform duration-300 hover:scale-105 dark:shadow-[0_0_18px_rgba(139,92,246,0.12)] ${color}`}>
             <Icon size={19} />
           </div>
         </div>
@@ -2037,6 +2038,51 @@ function App() {
                     </p>
                   </div>
                 </div>
+              </div>
+              <div className={card}>
+                <div className="mb-5 flex items-center justify-between">
+                  <div>
+                    <h3 className={heading}>Products by Category</h3>
+                    <p className={muted}>Distribution of products in your inventory.</p>
+                  </div>
+                  <BarChart3 className="text-violet-500" />
+                </div>
+
+                {items.length === 0 ? (
+                  <p className={muted}>No inventory products available yet.</p>
+                ) : (
+                  <div className="space-y-4">
+                    {Object.entries(
+                      items.reduce<Record<string, number>>((totals, item) => {
+                        const categoryName = item.category?.trim() || 'Uncategorised'
+                        totals[categoryName] = (totals[categoryName] || 0) + 1
+                        return totals
+                      }, {})
+                    )
+                      .sort((a, b) => b[1] - a[1])
+                      .slice(0, 5)
+                      .map(([categoryName, count]) => (
+                        <div key={categoryName}>
+                          <div className="mb-2 flex items-center justify-between gap-3">
+                            <span className="truncate text-sm font-medium text-slate-700 dark:text-slate-200">
+                              {categoryName}
+                            </span>
+                            <span className="text-sm font-semibold text-slate-600 dark:text-slate-300">
+                              {count} {count === 1 ? 'product' : 'products'}
+                            </span>
+                          </div>
+                          <div className="h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-700">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-blue-500 to-violet-500 transition-all duration-500"
+                              style={{
+                                width: `${(count / items.length) * 100}%`
+                              }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -2753,7 +2799,8 @@ function App() {
               <p className={muted}>Create employee login accounts and manage your TinyDepot team.</p>
             </div>
 
-            {!isDemoMode() && (
+            {!isDemoMode() &&
+              import.meta.env.VITE_ENABLE_EMPLOYEE_CREATION !== 'true' && (
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-300">
                 Production employee creation is currently disabled for safety. It can be enabled after the backend integration has been tested and approved.
               </div>
@@ -3027,88 +3074,166 @@ function App() {
   // SIGN IN AND CREATE ACCOUNT SCREENS
   if (!currentUser) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-10 dark:bg-slate-950">
-        <div className="w-full max-w-md">
-          <div className="mb-7 text-center">
+      <div className="relative isolate flex min-h-screen items-center justify-center overflow-hidden bg-gradient-to-br from-sky-50 via-white to-blue-100 px-4 py-10">
+
+        {/* Existing TinyDepot logo used as a background watermark */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -right-24 -top-24 h-[600px] w-[600px] rotate-12 bg-contain bg-center bg-no-repeat opacity-[0.055]"
+          style={{ backgroundImage: "url('/images/tinydepot-logo.webp')" }}
+        />
+
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-40 -left-40 h-[500px] w-[500px] rounded-full bg-blue-200/30 blur-3xl"
+        />
+
+        <div className="relative z-10 grid w-full max-w-5xl items-center gap-10 lg:grid-cols-2 lg:gap-16">
+
+          {/* Brand section */}
+          <div className="text-center lg:text-left">
             <img
               src="/images/tinydepot-logo.webp"
               alt="TinyDepot"
-              className="mx-auto mb-3 h-24 max-w-[260px] object-contain"
+              className="mx-auto mb-6 h-28 max-w-[300px] object-contain lg:mx-0"
             />
-            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Inventory management made simple.</p>
+
+            <div className="mx-auto max-w-md lg:mx-0">
+              <p className="mb-3 text-xs font-bold uppercase tracking-[0.25em] text-blue-600">
+                Inventory Management System
+              </p>
+
+              <h1 className="text-3xl font-extrabold leading-tight tracking-tight text-slate-900 sm:text-4xl">
+                Manage your inventory.
+                <span className="block text-blue-600">Grow your business.</span>
+              </h1>
+
+              <p className="mt-5 text-base leading-7 text-slate-600">
+                Keep track of your products, stock movements, suppliers and business activity in one simple workspace.
+              </p>
+
+              <div className="mt-7 hidden items-center justify-center gap-3 text-sm text-slate-500 lg:flex lg:justify-start">
+                <span className="h-2 w-2 rounded-full bg-blue-500" />
+                Simple, secure inventory management
+              </div>
+            </div>
           </div>
 
-          <div className="rounded-2xl border border-slate-200 bg-white p-7 shadow-xl shadow-slate-200/50 dark:border-slate-800 dark:bg-slate-900 dark:shadow-none">
-            <div className="mb-6">
-              <h2 className="text-xl font-bold text-slate-900 dark:text-white">Welcome back</h2>
-              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Sign in with the account details provided by your TinyDepot Admin.</p>
+          {/* Login card */}
+          <div className="w-full max-w-md justify-self-center">
+            <div className="rounded-3xl border border-white/80 bg-white/95 p-7 shadow-2xl shadow-blue-900/10 backdrop-blur-sm sm:p-9">
+
+              <div className="mb-7">
+                <p className="mb-2 text-sm font-semibold text-blue-600">
+                  Welcome to TinyDepot
+                </p>
+                <h2 className="text-2xl font-bold tracking-tight text-slate-900">
+                  Welcome back
+                </h2>
+                <p className="mt-2 text-sm leading-6 text-slate-500">
+                  Sign in with the account details provided by your TinyDepot Admin.
+                </p>
+              </div>
+
+              <form onSubmit={handleSignIn} className="space-y-5" autoComplete="on">
+                <div>
+                  <label
+                    className="mb-2 block text-sm font-semibold text-slate-700"
+                    htmlFor="signin-email"
+                  >
+                    Email Address
+                  </label>
+                  <input
+                    id="signin-email"
+                    type="email"
+                    name="username"
+                    autoComplete="username"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:ring-4 focus:ring-blue-100"
+                    placeholder="you@example.com"
+                    value={authEmail}
+                    onChange={event => setAuthEmail(event.target.value)}
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label
+                    className="mb-2 block text-sm font-semibold text-slate-700"
+                    htmlFor="signin-password"
+                  >
+                    Password
+                  </label>
+                  <input
+                    id="signin-password"
+                    type="password"
+                    name="password"
+                    autoComplete="current-password"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:ring-4 focus:ring-blue-100"
+                    placeholder="Enter your password"
+                    value={authPassword}
+                    onChange={event => setAuthPassword(event.target.value)}
+                    required
+                  />
+                </div>
+
+                {authError && (
+                  <p className="rounded-xl border border-red-100 bg-red-50 p-3 text-sm text-red-600">
+                    {authError}
+                  </p>
+                )}
+
+                {authSuccess && (
+                  <p className="rounded-xl border border-green-100 bg-green-50 p-3 text-sm text-green-700">
+                    {authSuccess}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-3.5 text-sm font-bold text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-700 focus:outline-none focus:ring-4 focus:ring-blue-200"
+                >
+                  <LogIn size={18} />
+                  Sign In
+                </button>
+              </form>
+
+              {import.meta.env.DEV && (
+                <>
+                  <div className="my-6 flex items-center gap-3">
+                    <div className="h-px flex-1 bg-slate-200" />
+                    <span className="text-xs font-medium text-slate-400">OR</span>
+                    <div className="h-px flex-1 bg-slate-200" />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleDemoLogin}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl border border-blue-200 bg-blue-50 py-3.5 text-sm font-semibold text-blue-700 transition hover:border-blue-300 hover:bg-blue-100"
+                  >
+                    <Boxes size={18} />
+                    Enter Presentation Demo
+                  </button>
+                </>
+              )}
+
+              <p className="mt-5 text-center text-xs leading-5 text-slate-500">
+                Employee accounts are created by your TinyDepot Admin.
+              </p>
             </div>
 
-            <form onSubmit={handleSignIn} className="space-y-4" autoComplete="on">
-              <div>
-                <label className={labelClass} htmlFor="signin-email">Email Address</label>
-                <input
-                  id="signin-email"
-                  type="email"
-                  name="username"
-                  autoComplete="username"
-                  className={inputClass}
-                  placeholder="you@example.com"
-                  value={authEmail}
-                  onChange={event => setAuthEmail(event.target.value)}
-                  required
-                />
-              </div>
-
-              <div>
-                <label className={labelClass} htmlFor="signin-password">Password</label>
-                <input
-                  id="signin-password"
-                  type="password"
-                  name="password"
-                  autoComplete="current-password"
-                  className={inputClass}
-                  placeholder="Enter your password"
-                  value={authPassword}
-                  onChange={event => setAuthPassword(event.target.value)}
-                  required
-                />
-              </div>
-
-              {authError && <p className="rounded-lg bg-red-50 p-3 text-sm text-red-600 dark:bg-red-950/40">{authError}</p>}
-              {authSuccess && <p className="rounded-lg bg-green-50 p-3 text-sm text-green-700 dark:bg-green-950/40">{authSuccess}</p>}
-
-              <button type="submit" className={`${buttonPrimary} w-full py-3`}>
-                <LogIn size={17} /> Sign In
-              </button>
-            </form>
-
-            <div className="my-5 border-t border-slate-200 dark:border-slate-700" />
-
-            <button
-              type="button"
-              onClick={handleDemoLogin}
-              className="flex w-full items-center justify-center gap-2 rounded-lg border border-blue-200 bg-blue-50 py-3 text-sm font-semibold text-blue-700 transition hover:bg-blue-100 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-950"
-            >
-              <Boxes size={17} /> Enter Presentation Demo (Sample Data)
-            </button>
-
-            <p className="mt-4 text-center text-xs text-slate-500 dark:text-slate-400">
-              Employee accounts are created by your TinyDepot Admin.
-            </p>
+            <div className="mt-6 text-center">
+              <p className="text-xs font-medium text-slate-500">
+                TinyDepot Inventory Management System
+              </p>
+              <p className="mt-1 text-xs text-slate-400">
+                Secure backend authentication enabled.
+              </p>
+            </div>
           </div>
-
-          <p className="mt-5 text-center text-xs text-slate-400">
-            TinyDepot Inventory Management System
-          </p>
-          <p className="mt-2 text-center text-xs text-slate-400">
-            Secure backend authentication enabled.
-          </p>
         </div>
       </div>
     )
   }
-
   const subOptionsForItem = subCategories.filter(sub =>
     categories.find(category => category.id === sub.categoryId)?.name === itemForm.category
   )
@@ -3272,13 +3397,13 @@ function App() {
           </div>
         </header>
 
-        {isDemoMode() && (
+        {import.meta.env.DEV && isDemoMode() && (
           <div
             role="status"
             className="border-b border-amber-300 bg-amber-50 px-4 py-3 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
           >
             <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-2 text-sm">
-              <strong className="font-bold">PRESENTATION DEMO â€” SAMPLE DATA</strong>
+              <strong className="font-bold">PRESENTATION DEMO ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â SAMPLE DATA</strong>
               <span>
                 Changes are stored in this browser only and do not affect the live database.
               </span>
@@ -3455,5 +3580,3 @@ function App() {
 }
 
 export default App
-
-

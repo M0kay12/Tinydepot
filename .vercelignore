@@ -1,0 +1,17 @@
+﻿# Local environment files
+.env
+.env.*
+!.env.example
+
+# Backups and temporary files
+*.bak
+*.backup*
+*.before-*
+*.zip
+*backup*/
+integration-backup*/
+
+# Local development data
+*.log
+.DS_Store
+Thumbs.db
