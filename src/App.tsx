@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { languages, translate, type LanguageCode } from './i18n'
 import {
   Activity, AlertTriangle, ArrowDownToLine, ArrowLeftRight,
   ArrowUpFromLine, BarChart3, Bell, Boxes,
@@ -6,7 +7,7 @@ import {
   LogIn, LogOut, Moon, Package, Pencil, Plus, Search, Settings,
   Sparkles, Sun, Tags, Trash2, Truck, Users, Warehouse, X
 } from 'lucide-react'
-import { api, API_USE_MOCK, type ApiInventory, type ApiRole, type ApiUser, type ApiWarehouse } from './services/api'
+import { api, API_USE_MOCK, type ApiInventory, type ApiUser, type ApiWarehouse } from './services/api'
 import { enableDemoMode, disableDemoMode, isDemoMode } from './services/demoApi'
 const AIAssistant = lazy(() => import('./components/AIAssistant'))
 const BarcodeScanner = lazy(() =>
@@ -18,7 +19,7 @@ const BarcodePreview = lazy(() =>
 
 
 type Page =
-  | 'Dashboard' | 'Items' | 'Categories' | 'Subcategories' | 'Transfer Type'
+  | 'Dashboard' | 'Items' | 'Categories' | 'Subcategories' | 'Transaction Type'
   | 'Inventory' | 'Transaction History' | 'Warehouses' | 'Suppliers' | 'Reports'
   | 'AI Assistant' | 'User Management' | 'Settings' | 'Upgrade'
 
@@ -74,7 +75,7 @@ const stockOutReasonLabel = (
   if (transaction.stockOutReason === 'DAMAGED') return 'Damaged'
   if (transaction.stockOutReason === 'LOST') return 'Lost'
   if (transaction.stockOutReason === 'INTERNAL_USE') return 'Internal Use'
-  return transaction.type === 'Stock Out' ? 'Legacy / unspecified' : 'ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â'
+  return transaction.type === 'Stock Out' ? 'Legacy / unspecified' : 'ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â'
 }
 
 type Supplier = {
@@ -87,6 +88,8 @@ type Supplier = {
 
 type Account = {
   name: string
+  firstName: string
+  lastName: string
   email: string
   role: Role
 }
@@ -101,6 +104,8 @@ const normalizeRole = (value?: string): Role => {
 
 const toAccount = (user: ApiUser): Account => ({
   name: (user.firstName + ' ' + user.lastName).trim(),
+  firstName: user.firstName,
+  lastName: user.lastName,
   email: user.email,
   role: normalizeRole(user.role)
 })
@@ -140,14 +145,14 @@ const makeEmployeeEmail = (
 // ---------------------------------------------------------------------------
 const pageAccess: Record<Role, Page[]> = {
   Admin: [
-    'Dashboard', 'Items', 'Categories', 'Subcategories', 'Transfer Type',
+    'Dashboard', 'Items', 'Categories', 'Subcategories', 'Transaction Type',
     'Inventory', 'Transaction History', 'Warehouses', 'Suppliers', 'Reports', 'AI Assistant', 'User Management', 'Settings', 'Upgrade'
   ],
   'Warehouse Manager': [
-    'Dashboard', 'Items', 'Categories', 'Subcategories', 'Transfer Type',
+    'Dashboard', 'Items', 'Categories', 'Subcategories', 'Transaction Type',
     'Inventory', 'Transaction History', 'Warehouses', 'Settings'
   ],
-  Staff: ['Dashboard', 'Items', 'Transfer Type', 'Transaction History', 'Settings']
+  Staff: ['Dashboard', 'Items', 'Transaction Type', 'Transaction History', 'Settings']
 }
 
 const permissions: Record<Role, {
@@ -198,12 +203,7 @@ const defaultRates: Record<string, number> = {
 const roundCurrency = (value: number) =>
   Math.round(value * 100) / 100
 
-const money = (amount: number, currency: string) =>
-  new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency,
-    maximumFractionDigits: 2
-  }).format(amount)
+
 
 const initialItems: Item[] = [
   { id: 1, name: 'Mechanical Keyboard', sku: 'TD-001', category: 'Electronics', quantity: 50, minimum: 10, price: 1200, cost: 800 },
@@ -223,7 +223,7 @@ const navigation: { name: Page; icon: typeof LayoutDashboard }[] = [
   { name: 'Transaction History', icon: Activity },
   { name: 'Categories', icon: Tags },
   { name: 'Subcategories', icon: Layers },
-  { name: 'Transfer Type', icon: ArrowLeftRight },
+  { name: 'Transaction Type', icon: ArrowLeftRight },
   { name: 'Warehouses', icon: Warehouse },
   { name: 'Suppliers', icon: Truck },
   { name: 'User Management', icon: Users },
@@ -253,13 +253,71 @@ function App() {
   const [authError, setAuthError] = useState('')
   const [authSuccess, setAuthSuccess] = useState('')
 
+  // Language preference is available before and after authentication.
+  const [language, setLanguage] = useState<LanguageCode>(() => {
+    const saved = readStore<string>('language', 'en')
+    return languages.some(entry => entry.code === saved) ? saved as LanguageCode : 'en'
+  })
+  const t = (key: string) => translate(language, key)
+  const localeForLanguage: Record<LanguageCode, string> = {
+    en: 'en-US',
+    tr: 'tr-TR',
+    ar: 'ar',
+    fr: 'fr-FR',
+    es: 'es-ES',
+    de: 'de-DE',
+    pt: 'pt-PT',
+    it: 'it-IT',
+    ru: 'ru-RU',
+    zh: 'zh-CN',
+    ja: 'ja-JP',
+    hi: 'hi-IN',
+    el: 'el-GR',
+    nl: 'nl-NL',
+    sw: 'sw-KE',
+    yo: 'yo-NG'
+  }
+  const money = (amount: number, currency: string) =>
+    new Intl.NumberFormat(localeForLanguage[language], {
+      style: 'currency',
+      currency,
+      maximumFractionDigits: 2
+    }).format(amount)
+
+  useEffect(() => {
+    localStorage.setItem('tinydepot-language', JSON.stringify(language))
+    document.documentElement.lang = language
+    document.documentElement.dir = language === 'ar' ? 'rtl' : 'ltr'
+  }, [language])
+
   // Admin employee management
   const [employees, setEmployees] = useState<ApiUser[]>([])
   const [employeeFirstName, setEmployeeFirstName] = useState('')
   const [employeeLastName, setEmployeeLastName] = useState('')
   const [employeePassword, setEmployeePassword] = useState('')
-  const [employeeRole, setEmployeeRole] = useState<ApiRole>('Staff')
   const [employeeLoading, setEmployeeLoading] = useState(false)
+
+  // Personal account settings (role is deliberately excluded).
+  const [profileForm, setProfileForm] = useState({
+    firstName: '',
+    lastName: '',
+    email: '',
+    password: '',
+    confirmPassword: ''
+  })
+  const [profileSaving, setProfileSaving] = useState(false)
+
+  useEffect(() => {
+    if (!currentUser) return
+
+    setProfileForm({
+      firstName: currentUser.firstName,
+      lastName: currentUser.lastName,
+      email: currentUser.email,
+      password: '',
+      confirmPassword: ''
+    })
+  }, [currentUser])
 
   // Application state
   const [page, setPage] = useState<Page>('Dashboard')
@@ -276,6 +334,7 @@ function App() {
   const [warehouses, setWarehouses] = useState<ApiWarehouse[]>([])
   const [inventoryRecords, setInventoryRecords] = useState<ApiInventory[]>([])
   const [inventoryLoading, setInventoryLoading] = useState(false)
+  const [selectedInventoryWarehouseId, setSelectedInventoryWarehouseId] = useState<string | null>(null)
   const [warehouseForm, setWarehouseForm] = useState({
     name: '', address: '', phone: ''
   })
@@ -631,7 +690,7 @@ function App() {
             ? new Date(transaction.createdAt).toLocaleString()
             : 'Not available',
           detail: type === 'Transfer'
-            ? `From: ${transaction.inventory?.warehouse?.name ?? 'Unknown'} ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ To: ${transaction.destinationInventory?.warehouse?.name ?? 'Unknown'}`
+            ? `From: ${transaction.inventory?.warehouse?.name ?? 'Unknown'} ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ To: ${transaction.destinationInventory?.warehouse?.name ?? 'Unknown'}`
             : transaction.inventory?.warehouse?.name
               ? `Warehouse: ${transaction.inventory.warehouse.name}`
               : 'Backend transaction'
@@ -730,6 +789,52 @@ function App() {
     }
   }
 
+  const handleUpdateMyAccount = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+
+    const firstName = profileForm.firstName.trim()
+    const lastName = profileForm.lastName.trim()
+    const email = profileForm.email.trim()
+
+    if (!firstName || !lastName || !email) {
+      setToast('First name, last name and email are required.')
+      return
+    }
+
+    if (profileForm.password && profileForm.password.length < 8) {
+      setToast('The new password must contain at least 8 characters.')
+      return
+    }
+
+    if (profileForm.password !== profileForm.confirmPassword) {
+      setToast('The new password and confirmation do not match.')
+      return
+    }
+
+    setProfileSaving(true)
+
+    try {
+      const updatedUser = await api.updateMyAccount({
+        firstName,
+        lastName,
+        email,
+        ...(profileForm.password ? { password: profileForm.password } : {})
+      })
+
+      setCurrentUser(toAccount(updatedUser))
+      setProfileForm(previous => ({
+        ...previous,
+        password: '',
+        confirmPassword: ''
+      }))
+      setToast('Your account information was updated successfully.')
+    } catch (error) {
+      setToast(apiMessage(error, 'Could not update your account information.'))
+    } finally {
+      setProfileSaving(false)
+    }
+  }
+
   const handleSignOut = async () => {
     try {
       await api.logout()
@@ -793,14 +898,13 @@ function App() {
         lastName,
         email,
         password,
-        role: employeeRole
+        role: 'Staff'
       })
 
       setEmployees([...existing, created])
       setEmployeeFirstName('')
       setEmployeeLastName('')
       setEmployeePassword('')
-      setEmployeeRole('Staff')
       setToast(`Employee created successfully: ${created.email}`)
     } catch (error) {
       console.error('[TinyDepot] Employee creation failed:', error)
@@ -1533,7 +1637,7 @@ function App() {
 
   const exportCSV = () => {
     downloadCSV([
-      ['Name', 'SKU', 'Category', 'Subcategory', 'Quantity', 'Minimum Stock', 'Purchase Price (' + currency + ')'],
+      ['Name', 'SKU', 'Category', 'Subcategory', 'Quantity', 'Threshold', 'Purchase Price (' + currency + ')'],
       ...items.map(item => [
         item.name, item.sku, item.category, item.subCategory ?? '',
         item.quantity, item.minimum,
@@ -1578,7 +1682,7 @@ function App() {
     return (
       <div className={card}>
         <div className="flex items-center justify-between">
-          <p className={muted}>{title}</p>
+          <p className={muted}>{t(title)}</p>
           <div className={`rounded-xl p-2 shadow-sm transition-transform duration-300 hover:scale-105 dark:shadow-[0_0_18px_rgba(139,92,246,0.12)] ${color}`}>
             <Icon size={19} />
           </div>
@@ -1587,7 +1691,7 @@ function App() {
           {value}
         </p>
         <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-          {note}
+          {t(note)}
         </p>
       </div>
     )
@@ -1712,6 +1816,7 @@ function App() {
                   <BarcodeScanner
                     onDetected={lookupBarcode}
                     onClose={() => setScannerOpen(false)}
+                    language={language}
                   />
                 </Suspense>
               )}
@@ -1856,18 +1961,18 @@ function App() {
       <div className={`${card} overflow-hidden p-0`}>
         <div className="flex items-center justify-between border-b border-slate-100 p-5 dark:border-slate-800">
           <div>
-            <h3 className={heading}>Recent Transactions</h3>
-            <p className={muted}>Your latest inventory movements.</p>
+            <h3 className={heading}>{t('Recent Transactions')}</h3>
+            <p className={muted}>{t('Your latest inventory movements.')}</p>
           </div>
           <button onClick={() => exportTransactions(filteredTransactions)} className={buttonSecondary}>
-            <Download size={16} /> Export
+            <Download size={16} /> {t('Export')}
           </button>
         </div>
         <div className="grid gap-3 border-b border-slate-100 p-5 dark:border-slate-800 sm:grid-cols-3">
           <input
             type="search"
             className={inputClass}
-            placeholder="Search product, type or details..."
+            placeholder={t('Search product, type or details...')}
             value={transactionSearch}
             onChange={event => setTransactionSearch(event.target.value)}
           />
@@ -1876,33 +1981,33 @@ function App() {
             value={transactionTypeFilter}
             onChange={event => setTransactionTypeFilter(event.target.value)}
           >
-            <option value="All">All transaction types</option>
-            <option value="Stock In">Stock In</option>
-            <option value="Stock Out">Stock Out</option>
-            <option value="Transfer">Transfer</option>
+            <option value="All">{t('All transaction types')}</option>
+            <option value="Stock In">{t('Stock In')}</option>
+            <option value="Stock Out">{t('Stock Out')}</option>
+            <option value="Transfer">{t('Transfer')}</option>
           </select>
           <select
             className={inputClass}
             value={transactionSort}
             onChange={event => setTransactionSort(event.target.value)}
           >
-            <option value="newest">Newest first</option>
-            <option value="oldest">Oldest first</option>
+            <option value="newest">{t('Newest first')}</option>
+            <option value="oldest">{t('Oldest first')}</option>
           </select>
         </div>
         <div className="px-5 py-3 text-xs text-slate-500 dark:text-slate-400">
-          Showing {filteredTransactions.length} of {transactions.length} transactions
+          {t('Showing {filtered} of {total} transactions').replace('{filtered}', String(filteredTransactions.length)).replace('{total}', String(transactions.length))}
         </div>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[600px] text-left text-sm">
             <thead className="bg-slate-50 text-xs uppercase text-slate-500 dark:bg-slate-800 dark:text-slate-400">
               <tr>
-                <th className="px-5 py-3">Date</th>
-                <th className="px-5 py-3">Item</th>
-                <th className="px-5 py-3">Type</th>
-                <th className="px-5 py-3">Reason</th>
-                <th className="px-5 py-3">Quantity</th>
-                <th className="px-5 py-3">Details</th>
+                <th className="px-5 py-3">{t('Date')}</th>
+                <th className="px-5 py-3">{t('Item')}</th>
+                <th className="px-5 py-3">{t('Type')}</th>
+                <th className="px-5 py-3">{t('Reason')}</th>
+                <th className="px-5 py-3">{t('Quantity')}</th>
+                <th className="px-5 py-3">{t('Details')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1920,8 +2025,8 @@ function App() {
                 <tr>
                   <td colSpan={6} className="px-5 py-10 text-center text-slate-500">
                     {transactions.length === 0
-                      ? 'No transactions recorded yet.'
-                      : 'No transactions match your search or filters.'}
+                      ? t('No transactions recorded yet.')
+                      : t('No transactions match your search or filters.')}
                   </td>
                 </tr>
               )}
@@ -1941,8 +2046,8 @@ function App() {
         return (
           <div className="space-y-6">
             <div>
-              <h2 className="text-2xl font-bold text-slate-900 dark:text-white">{dashboardText[role].title}</h2>
-              <p className={muted}>{dashboardText[role].note}</p>
+              <h2 className="text-2xl font-bold text-slate-900 dark:text-white">{t(dashboardText[role].title)}</h2>
+              <p className={muted}>{t(dashboardText[role].note)}</p>
             </div>
 
             <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -1955,19 +2060,19 @@ function App() {
             <div className="grid gap-4 lg:grid-cols-2">
               {showMoney && (
               <div className={card}>
-                <h3 className={heading}>Profit / Loss Overview</h3>
-                <p className={`${muted} mt-1`}>Includes Sale transactions with saved price snapshots. Older records and non-sale stock-outs are excluded.</p>
+                <h3 className={heading}>{t('Profit / Loss Overview')}</h3>
+                <p className={`${muted} mt-1`}>{t('Includes Sale transactions with saved price snapshots. Older records and non-sale stock-outs are excluded.')}</p>
                 <p className={`mt-5 text-3xl font-bold ${profit >= 0 ? 'text-green-600' : 'text-red-600'}`}>
                   {money((profit) * factor, currency)}
                 </p>
-                <p className={muted}>Estimated profit or loss</p>
+                <p className={muted}>{t('Estimated profit or loss')}</p>
                 <div className="mt-5 grid grid-cols-2 gap-3">
                   <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800">
-                    <p className={muted}>Sales value</p>
+                    <p className={muted}>{t('Sales value')}</p>
                     <p className="mt-1 font-bold text-slate-900 dark:text-white">{money((salesValue) * factor, currency)}</p>
                   </div>
                   <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800">
-                    <p className={muted}>Cost of goods</p>
+                    <p className={muted}>{t('Cost of goods')}</p>
                     <p className="mt-1 font-bold text-slate-900 dark:text-white">{money((stockCost) * factor, currency)}</p>
                   </div>
                 </div>
@@ -1977,22 +2082,22 @@ function App() {
               <div className={card}>
                 <div className="mb-4 flex items-center justify-between">
                   <div>
-                    <h3 className={heading}>Low Stock Alerts</h3>
-                    <p className={muted}>Items at or below their minimum quantity.</p>
+                    <h3 className={heading}>{t('Low Stock Alerts')}</h3>
+                    <p className={muted}>{t('Items at or below their threshold.')}</p>
                   </div>
                   <AlertTriangle className="text-amber-500" />
                 </div>
                 {lowItems.length === 0 ? (
-                  <p className={muted}>No low stock items. Everything looks good!</p>
+                  <p className={muted}>{t('No low stock items. Everything looks good!')}</p>
                 ) : (
                   <div className="space-y-3">
                     {lowItems.slice(0, 5).map(item => (
                       <div key={item.id} className="flex items-center justify-between rounded-lg bg-slate-50 p-3 dark:bg-slate-800">
                         <div>
                           <p className="text-sm font-semibold text-slate-800 dark:text-white">{item.name}</p>
-                          <p className="text-xs text-slate-500">Minimum: {item.minimum}</p>
+                          <p className="text-xs text-slate-500">{t('Threshold')}: {item.minimum}</p>
                         </div>
-                        <span className="font-bold text-amber-600">{item.quantity} left</span>
+                        <span className="font-bold text-amber-600">{item.quantity} {t('left')}</span>
                       </div>
                     ))}
                   </div>
@@ -2002,14 +2107,14 @@ function App() {
               <div className={card}>
                 <div className="mb-4 flex items-center justify-between">
                   <div>
-                    <h3 className={heading}>Stock Health</h3>
-                    <p className={muted}>Overview of your product stock levels.</p>
+                    <h3 className={heading}>{t('Stock Health')}</h3>
+                    <p className={muted}>{t('Overview of your product stock levels.')}</p>
                   </div>
                   <Boxes className="text-blue-600" />
                 </div>
 
                 <div className="mb-2 flex items-center justify-between">
-                  <span className={muted}>Adequately stocked</span>
+                  <span className={muted}>{t('Adequately stocked')}</span>
                   <span className="font-bold text-blue-600">
                     {items.length === 0 ? 0 : Math.round(((items.length - lowItems.length) / items.length) * 100)}%
                   </span>
@@ -2026,13 +2131,13 @@ function App() {
 
                 <div className="mt-4 grid grid-cols-2 gap-3">
                   <div className="rounded-lg bg-blue-50 p-3 dark:bg-slate-800">
-                    <p className={muted}>Healthy Items</p>
+                    <p className={muted}>{t('Healthy Items')}</p>
                     <p className="mt-1 text-xl font-bold text-blue-600">
                       {items.length - lowItems.length}
                     </p>
                   </div>
                   <div className="rounded-lg bg-amber-50 p-3 dark:bg-slate-800">
-                    <p className={muted}>Need Restocking</p>
+                    <p className={muted}>{t('Need Restocking')}</p>
                     <p className="mt-1 text-xl font-bold text-amber-600">
                       {lowItems.length}
                     </p>
@@ -2042,19 +2147,19 @@ function App() {
               <div className={card}>
                 <div className="mb-5 flex items-center justify-between">
                   <div>
-                    <h3 className={heading}>Products by Category</h3>
-                    <p className={muted}>Distribution of products in your inventory.</p>
+                    <h3 className={heading}>{t('Products by Category')}</h3>
+                    <p className={muted}>{t('Distribution of products in your inventory.')}</p>
                   </div>
                   <BarChart3 className="text-violet-500" />
                 </div>
 
                 {items.length === 0 ? (
-                  <p className={muted}>No inventory products available yet.</p>
+                  <p className={muted}>{t('No inventory products available yet.')}</p>
                 ) : (
                   <div className="space-y-4">
                     {Object.entries(
                       items.reduce<Record<string, number>>((totals, item) => {
-                        const categoryName = item.category?.trim() || 'Uncategorised'
+                        const categoryName = item.category?.trim() || t('Uncategorised')
                         totals[categoryName] = (totals[categoryName] || 0) + 1
                         return totals
                       }, {})
@@ -2068,7 +2173,7 @@ function App() {
                               {categoryName}
                             </span>
                             <span className="text-sm font-semibold text-slate-600 dark:text-slate-300">
-                              {count} {count === 1 ? 'product' : 'products'}
+                              {count} {t(count === 1 ? 'product' : 'products')}
                             </span>
                           </div>
                           <div className="h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-700">
@@ -2087,17 +2192,17 @@ function App() {
             </div>
 
             <div className="flex flex-wrap gap-3">
-              {allowedPages.includes('Transfer Type') && (
-                <button onClick={() => setPage('Transfer Type')} className={buttonPrimary}>
-                  <ArrowLeftRight size={16} /> Transfer Type
+              {allowedPages.includes('Transaction Type') && (
+                <button onClick={() => setPage('Transaction Type')} className={buttonPrimary}>
+                  <ArrowLeftRight size={16} /> {t('Transaction Type')}
                 </button>
               )}
               {can.manageItems && (
-                <button onClick={openAddItem} className={buttonSecondary}><Plus size={16} /> Add New Item</button>
+                <button onClick={openAddItem} className={buttonSecondary}><Plus size={16} /> {t('Add New Item')}</button>
               )}
               {allowedPages.includes('Transaction History') && (
                 <button onClick={() => setPage('Transaction History')} className={buttonSecondary}>
-                  <Activity size={16} /> View Transaction History
+                  <Activity size={16} /> {t('View Transaction History')}
                 </button>
               )}
             </div>
@@ -2132,11 +2237,11 @@ function App() {
       case 'Items':
         return ItemTable()
 
-      case 'Transfer Type':
+      case 'Transaction Type':
         return (
           <div className="space-y-5">
             <div>
-              <h2 className={heading}>Transfer Type</h2>
+              <h2 className={heading}>Transaction Type</h2>
               <p className={muted}>
                 Record incoming stock, outgoing stock, or transfers between warehouses.
               </p>
@@ -2216,7 +2321,7 @@ function App() {
                 </form>
               </div>
             ) : (
-              <p className={muted}>Your role ({role}) can view categories but not change them.</p>
+              <p className={muted}>Your role ({t(role)}) can view categories but not change them.</p>
             )}
 
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -2265,7 +2370,7 @@ function App() {
             </div>
 
             {!can.manageCategories && (
-              <p className={muted}>Your role ({role}) can view subcategories but not change them.</p>
+              <p className={muted}>Your role ({t(role)}) can view subcategories but not change them.</p>
             )}
 
             <div className={card}>
@@ -2334,6 +2439,17 @@ function App() {
           record => record.quantity <= record.threshold
         )
 
+
+        const selectedInventoryWarehouse = warehouses.find(
+          warehouse => String(warehouse.id) === selectedInventoryWarehouseId
+        )
+
+        const displayedInventoryRecords = selectedInventoryWarehouseId
+          ? inventoryRecords.filter(
+              record => String(record.warehouse?.id ?? '') === selectedInventoryWarehouseId
+            )
+          : inventoryRecords
+
         return (
           <div className="space-y-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
@@ -2345,7 +2461,7 @@ function App() {
               </div>
 
               <button
-                onClick={() => void loadInventory()}
+                onClick={() => { void loadInventory(); void loadWarehouses() }}
                 disabled={inventoryLoading}
                 className={buttonSecondary}
               >
@@ -2390,20 +2506,115 @@ function App() {
             </div>
 
             <div className={card}>
-              <div className="mb-4">
-                <h3 className={heading}>Stock by Warehouse</h3>
-                <p className={muted}>
-                  Inventory quantities and stock thresholds from the backend.
-                </p>
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className={heading}>Inventory Locations</h3>
+                  <p className={muted}>Select a location to view its inventory records.</p>
+                </div>
+                {canManageWarehouses && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetWarehouseForm()
+                      setShowWarehouseForm(true)
+                    }}
+                    className={buttonPrimary}
+                  >
+                    <Plus size={16} />
+                    Create Inventory Location
+                  </button>
+                )}
               </div>
 
-              {inventoryLoading && inventoryRecords.length === 0 ? (
+              {warehouses.length === 0 ? (
+                <p className={muted}>No inventory locations have been created yet.</p>
+              ) : (
+                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                  {warehouses.map(warehouse => {
+                    const locationRecords = inventoryRecords.filter(
+                      record => String(record.warehouse?.id ?? '') === String(warehouse.id)
+                    )
+                    const locationUnits = locationRecords.reduce(
+                      (total, record) => total + record.quantity,
+                      0
+                    )
+                    const isSelected =
+                      selectedInventoryWarehouseId === String(warehouse.id)
+
+                    return (
+                      <button
+                        key={warehouse.id}
+                        type="button"
+                        onClick={() =>
+                          setSelectedInventoryWarehouseId(
+                            isSelected ? null : String(warehouse.id)
+                          )
+                        }
+                        className={`rounded-xl border p-4 text-left transition ${
+                          isSelected
+                            ? 'border-blue-500 bg-blue-50 ring-2 ring-blue-200 dark:bg-blue-950/40 dark:ring-blue-900'
+                            : 'border-slate-200 bg-white hover:border-blue-300 dark:border-slate-700 dark:bg-slate-900'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex min-w-0 items-center gap-3">
+                            <div className="rounded-lg bg-blue-100 p-2 text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+                              <Warehouse size={20} />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="break-words font-semibold text-slate-900 dark:text-white">
+                                {warehouse.name}
+                              </p>
+                              <p className={muted}>
+                                {locationRecords.length} inventory records
+                              </p>
+                            </div>
+                          </div>
+                          {isSelected && <Check size={18} className="shrink-0 text-blue-600" />}
+                        </div>
+                        <p className="mt-3 text-sm text-slate-600 dark:text-slate-300">
+                          {locationUnits.toLocaleString()} stock units
+                        </p>
+                        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                          {warehouse.address || 'No address provided'}
+                        </p>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className={card}>
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className={heading}>
+                    {selectedInventoryWarehouse
+                      ? `Inventory Details — ${selectedInventoryWarehouse.name}`
+                      : 'Stock by Warehouse'}
+                  </h3>
+                  <p className={muted}>
+                    Inventory quantities and stock thresholds from the backend.
+                  </p>
+                </div>
+                {selectedInventoryWarehouseId && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedInventoryWarehouseId(null)}
+                    className={buttonSecondary}
+                  >
+                    Show All Locations
+                  </button>
+                )}
+              </div>
+
+              {inventoryLoading && displayedInventoryRecords.length === 0 ? (
                 <p className={muted}>Loading inventory records...</p>
-              ) : inventoryRecords.length === 0 ? (
+              ) : displayedInventoryRecords.length === 0 ? (
                 <div className="rounded-lg bg-slate-50 p-6 text-center dark:bg-slate-800">
                   <Package className="mx-auto mb-2 text-slate-400" size={28} />
                   <p className="font-medium text-slate-700 dark:text-slate-200">
-                    No inventory records found
+                    {selectedInventoryWarehouse ? 'No products have been stocked at this location yet.' : 'No inventory records found'}
                   </p>
                   <p className={muted}>
                     Records will appear here when available from the backend.
@@ -2422,7 +2633,7 @@ function App() {
                       </tr>
                     </thead>
                     <tbody>
-                      {inventoryRecords.map(record => {
+                      {displayedInventoryRecords.map(record => {
                         const isLow = record.quantity <= record.threshold
 
                         return (
@@ -2459,6 +2670,89 @@ function App() {
                 </div>
               )}
             </div>
+            {canManageWarehouses && showWarehouseForm && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+                <div className={`${card} w-full max-w-2xl max-h-[90vh] overflow-y-auto`}>
+                  <div className="mb-4 flex items-center justify-between">
+                    <h3 className={heading}>Create Inventory Location</h3>
+                    <button
+                      type="button"
+                      onClick={resetWarehouseForm}
+                      className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <X size={18} />
+                    </button>
+                  </div>
+
+                  <form onSubmit={saveWarehouse} className="space-y-4">
+                    <div>
+                      <label className={labelClass}>Location Name</label>
+                      <input
+                        className={inputClass}
+                        placeholder="e.g. Main Warehouse"
+                        value={warehouseForm.name}
+                        onChange={event =>
+                          setWarehouseForm({
+                            ...warehouseForm,
+                            name: event.target.value
+                          })
+                        }
+                        required
+                      />
+                    </div>
+
+                    <div>
+                      <label className={labelClass}>Address</label>
+                      <textarea
+                        className={inputClass}
+                        rows={3}
+                        placeholder="Enter the location address"
+                        value={warehouseForm.address}
+                        onChange={event =>
+                          setWarehouseForm({
+                            ...warehouseForm,
+                            address: event.target.value
+                          })
+                        }
+                        required
+                      />
+                    </div>
+
+                    <div>
+                      <label className={labelClass}>
+                        Phone Number <span className="font-normal text-slate-400">(optional)</span>
+                      </label>
+                      <input
+                        className={inputClass}
+                        type="tel"
+                        placeholder="Enter contact number"
+                        value={warehouseForm.phone}
+                        onChange={event =>
+                          setWarehouseForm({
+                            ...warehouseForm,
+                            phone: event.target.value
+                          })
+                        }
+                      />
+                    </div>
+
+                    <div className="flex justify-end gap-3">
+                      <button
+                        type="button"
+                        onClick={resetWarehouseForm}
+                        className={buttonSecondary}
+                      >
+                        Cancel
+                      </button>
+                      <button type="submit" className={buttonPrimary}>
+                        <Check size={16} />
+                        Create Location
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            )}
           </div>
         )
       }
@@ -2731,7 +3025,7 @@ function App() {
               <div className="mb-4 flex items-center justify-between">
                 <div>
                   <h3 className={heading}>Low Stock Report</h3>
-                  <p className={muted}>Products that have reached or fallen below their minimum stock level.</p>
+                  <p className={muted}>Products that have reached or fallen below their threshold.</p>
                 </div>
                 <span className="rounded-full bg-amber-100 px-3 py-1 text-sm font-semibold text-amber-700 dark:bg-amber-950 dark:text-amber-300">
                   {lowItems.length} items
@@ -2747,7 +3041,7 @@ function App() {
                       <tr>
                         <th className="px-4 py-3">Product</th>
                         <th className="px-4 py-3">Current Stock</th>
-                        <th className="px-4 py-3">Minimum Stock</th>
+                        <th className="px-4 py-3">Threshold</th>
                         <th className="px-4 py-3">Units Needed</th>
                       </tr>
                     </thead>
@@ -2808,7 +3102,7 @@ function App() {
 
             <div className={card}>
               <h3 className={`${heading} mb-1`}>Create Employee Account</h3>
-              <p className={`${muted} mb-5`}>Create a company login for an Admin, Staff member or Warehouse Manager.</p>
+              <p className={`${muted} mb-5`}>Every new employee account is created with the Staff role. An Admin can review role permissions separately.</p>
 
               <form onSubmit={handleCreateEmployee} className="grid gap-4 md:grid-cols-2">
                 <div>
@@ -2847,20 +3141,6 @@ function App() {
                     readOnly
                   />
                   <p className={`${muted} mt-1 text-xs`}>A number is added automatically if the address already exists.</p>
-                </div>
-
-                <div>
-                  <label className={labelClass} htmlFor="employee-role">Employee Role</label>
-                  <select
-                    id="employee-role"
-                    className={inputClass}
-                    value={employeeRole}
-                    onChange={event => setEmployeeRole(event.target.value as ApiRole)}
-                  >
-                    <option value="Admin">Admin</option>
-                    <option value="Staff">Staff</option>
-                    <option value="Warehouse Manager">Warehouse Manager</option>
-                  </select>
                 </div>
 
                 <div className="md:col-span-2">
@@ -2936,7 +3216,7 @@ function App() {
                             <td className="px-3 py-3 text-slate-600 dark:text-slate-300">{employee.email}</td>
                             <td className="px-3 py-3">
                               <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                                {normalizeRole(employee.role)}
+                                {t(normalizeRole(employee.role))}
                               </span>
                             </td>
                           </tr>
@@ -2951,7 +3231,7 @@ function App() {
       case 'AI Assistant':
         return (
           <Suspense fallback={<div className="p-6 text-sm text-slate-500">Loading AI Assistant...</div>}>
-            <AIAssistant items={items} dark={dark} />
+            <AIAssistant items={items} dark={dark} language={language} />
           </Suspense>
         )
 
@@ -3042,15 +3322,102 @@ function App() {
               </div>
             </div>
             <div className={card}>
-              <h3 className={`${heading} mb-2`}>Account</h3>
-              <p className={muted}>{currentUser?.name}</p>
-              <p className={muted}>{currentUser?.email}</p>
-              <p className="mt-2 inline-block rounded-full bg-blue-100 px-2.5 py-1 text-xs font-semibold text-blue-700 dark:bg-blue-950 dark:text-blue-300">
-                {role}
+              <h3 className={`${heading} mb-2`}>Personal Account</h3>
+              <p className={`${muted} mb-5`}>
+                Update your personal information and password. Your account role is managed separately by an Admin.
               </p>
-              <div>
-                <button onClick={handleSignOut} className="mt-4 inline-flex items-center gap-2 rounded-lg border border-red-200 px-4 py-2.5 text-sm font-semibold text-red-600 hover:bg-red-50 dark:border-red-900 dark:hover:bg-red-950">
-                  <LogOut size={16} /> Sign Out
+
+              <form onSubmit={handleUpdateMyAccount} className="space-y-4">
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className={labelClass} htmlFor="profile-first-name">First Name</label>
+                    <input
+                      id="profile-first-name"
+                      className={inputClass}
+                      value={profileForm.firstName}
+                      onChange={event => setProfileForm(previous => ({ ...previous, firstName: event.target.value }))}
+                      autoComplete="given-name"
+                      required
+                    />
+                  </div>
+
+                  <div>
+                    <label className={labelClass} htmlFor="profile-last-name">Last Name</label>
+                    <input
+                      id="profile-last-name"
+                      className={inputClass}
+                      value={profileForm.lastName}
+                      onChange={event => setProfileForm(previous => ({ ...previous, lastName: event.target.value }))}
+                      autoComplete="family-name"
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className={labelClass} htmlFor="profile-email">Email Address</label>
+                  <input
+                    id="profile-email"
+                    type="email"
+                    className={inputClass}
+                    value={profileForm.email}
+                    onChange={event => setProfileForm(previous => ({ ...previous, email: event.target.value }))}
+                    autoComplete="email"
+                    required
+                  />
+                </div>
+
+                <div className="border-t border-slate-200 pt-4 dark:border-slate-700">
+                  <h4 className="mb-1 text-sm font-semibold text-slate-800 dark:text-white">Change Password</h4>
+                  <p className={`${muted} mb-3`}>Leave both password fields blank to keep your current password.</p>
+
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div>
+                      <label className={labelClass} htmlFor="profile-password">New Password</label>
+                      <input
+                        id="profile-password"
+                        type="password"
+                        className={inputClass}
+                        value={profileForm.password}
+                        onChange={event => setProfileForm(previous => ({ ...previous, password: event.target.value }))}
+                        autoComplete="new-password"
+                        minLength={8}
+                      />
+                    </div>
+
+                    <div>
+                      <label className={labelClass} htmlFor="profile-confirm-password">Confirm New Password</label>
+                      <input
+                        id="profile-confirm-password"
+                        type="password"
+                        className={inputClass}
+                        value={profileForm.confirmPassword}
+                        onChange={event => setProfileForm(previous => ({ ...previous, confirmPassword: event.target.value }))}
+                        autoComplete="new-password"
+                        minLength={8}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 dark:border-slate-700">
+                  <div>
+                    <p className={labelClass}>Account Role</p>
+                    <span className="inline-block rounded-full bg-blue-100 px-2.5 py-1 text-xs font-semibold text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+                      {t(role)}
+                    </span>
+                    <p className={`${muted} mt-1`}>Only an Admin can manage account roles.</p>
+                  </div>
+
+                  <button type="submit" className={buttonPrimary} disabled={profileSaving}>
+                    {profileSaving ? 'Saving Changes...' : 'Save Personal Information'}
+                  </button>
+                </div>
+              </form>
+
+              <div className="mt-4 border-t border-slate-200 pt-4 dark:border-slate-700">
+                <button onClick={handleSignOut} className="inline-flex items-center gap-2 rounded-lg border border-red-200 px-4 py-2.5 text-sm font-semibold text-red-600 hover:bg-red-50 dark:border-red-900 dark:hover:bg-red-950">
+                  <LogOut size={16} /> {t('Sign Out')}
                 </button>
               </div>
             </div>
@@ -3100,38 +3467,51 @@ function App() {
 
             <div className="mx-auto max-w-md lg:mx-0">
               <p className="mb-3 text-xs font-bold uppercase tracking-[0.25em] text-blue-600">
-                Inventory Management System
+                {t("Inventory Management System")}
               </p>
 
               <h1 className="text-3xl font-extrabold leading-tight tracking-tight text-slate-900 sm:text-4xl">
-                Manage your inventory.
-                <span className="block text-blue-600">Grow your business.</span>
+                {t("Manage your inventory.")}
+                <span className="block text-blue-600">{t("Grow your business.")}</span>
               </h1>
 
               <p className="mt-5 text-base leading-7 text-slate-600">
-                Keep track of your products, stock movements, suppliers and business activity in one simple workspace.
+                {t("Keep track of your products, stock movements, suppliers and business activity in one simple workspace.")}
               </p>
 
               <div className="mt-7 hidden items-center justify-center gap-3 text-sm text-slate-500 lg:flex lg:justify-start">
                 <span className="h-2 w-2 rounded-full bg-blue-500" />
-                Simple, secure inventory management
+                {t("Simple, secure inventory management")}
               </div>
             </div>
           </div>
 
           {/* Login card */}
           <div className="w-full max-w-md justify-self-center">
+            <div className="mb-3 flex justify-end">
+              <label className="sr-only" htmlFor="login-language">{t("Language")}</label>
+              <select
+                id="login-language"
+                value={language}
+                onChange={event => setLanguage(event.target.value as LanguageCode)}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 shadow-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              >
+                {languages.map(entry => (
+                  <option key={entry.code} value={entry.code}>{entry.nativeName}</option>
+                ))}
+              </select>
+            </div>
             <div className="rounded-3xl border border-white/80 bg-white/95 p-7 shadow-2xl shadow-blue-900/10 backdrop-blur-sm sm:p-9">
 
               <div className="mb-7">
                 <p className="mb-2 text-sm font-semibold text-blue-600">
-                  Welcome to TinyDepot
+                  {t("Welcome to TinyDepot")}
                 </p>
                 <h2 className="text-2xl font-bold tracking-tight text-slate-900">
-                  Welcome back
+                  {t("Welcome back")}
                 </h2>
                 <p className="mt-2 text-sm leading-6 text-slate-500">
-                  Sign in with the account details provided by your TinyDepot Admin.
+                  {t("Sign in with the account details provided by your TinyDepot Admin.")}
                 </p>
               </div>
 
@@ -3141,7 +3521,7 @@ function App() {
                     className="mb-2 block text-sm font-semibold text-slate-700"
                     htmlFor="signin-email"
                   >
-                    Email Address
+                    {t("Email Address")}
                   </label>
                   <input
                     id="signin-email"
@@ -3161,7 +3541,7 @@ function App() {
                     className="mb-2 block text-sm font-semibold text-slate-700"
                     htmlFor="signin-password"
                   >
-                    Password
+                    {t("Password")}
                   </label>
                   <input
                     id="signin-password"
@@ -3169,7 +3549,7 @@ function App() {
                     name="password"
                     autoComplete="current-password"
                     className="w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:ring-4 focus:ring-blue-100"
-                    placeholder="Enter your password"
+                    placeholder={t("Enter your password")}
                     value={authPassword}
                     onChange={event => setAuthPassword(event.target.value)}
                     required
@@ -3193,7 +3573,7 @@ function App() {
                   className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-3.5 text-sm font-bold text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-700 focus:outline-none focus:ring-4 focus:ring-blue-200"
                 >
                   <LogIn size={18} />
-                  Sign In
+                  {t("Sign In")}
                 </button>
               </form>
 
@@ -3201,7 +3581,7 @@ function App() {
                 <>
                   <div className="my-6 flex items-center gap-3">
                     <div className="h-px flex-1 bg-slate-200" />
-                    <span className="text-xs font-medium text-slate-400">OR</span>
+                    <span className="text-xs font-medium text-slate-400">{t("OR")}</span>
                     <div className="h-px flex-1 bg-slate-200" />
                   </div>
 
@@ -3211,22 +3591,22 @@ function App() {
                     className="flex w-full items-center justify-center gap-2 rounded-xl border border-blue-200 bg-blue-50 py-3.5 text-sm font-semibold text-blue-700 transition hover:border-blue-300 hover:bg-blue-100"
                   >
                     <Boxes size={18} />
-                    Enter Presentation Demo
+                    {t("Enter Presentation Demo")}
                   </button>
                 </>
               )}
 
               <p className="mt-5 text-center text-xs leading-5 text-slate-500">
-                Employee accounts are created by your TinyDepot Admin.
+                {t("Employee accounts are created by your TinyDepot Admin.")}
               </p>
             </div>
 
             <div className="mt-6 text-center">
               <p className="text-xs font-medium text-slate-500">
-                TinyDepot Inventory Management System
+                {t("TinyDepot Inventory Management System")}
               </p>
               <p className="mt-1 text-xs text-slate-400">
-                Secure backend authentication enabled.
+                {t("Secure backend authentication enabled.")}
               </p>
             </div>
           </div>
@@ -3250,7 +3630,7 @@ function App() {
           />
         </div>
 
-        <p className="mb-3 px-3 text-xs font-semibold uppercase tracking-wider text-slate-500">Workspace</p>
+        <p className="mb-3 px-3 text-xs font-semibold uppercase tracking-wider text-slate-500">{t('Workspace')}</p>
         <nav className="flex-1 space-y-1">
           {visibleNavigation.map(({ name, icon: Icon }) => (
             <button
@@ -3259,7 +3639,7 @@ function App() {
               className={`flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left text-sm font-medium transition ${page === name ? 'bg-blue-600 text-white' : 'text-slate-300 hover:bg-slate-800 hover:text-white'}`}
             >
               <Icon size={18} />
-              {name}
+              {t(name)}
             </button>
           ))}
         </nav>
@@ -3267,8 +3647,8 @@ function App() {
         {canUpgrade && (
           <button onClick={() => setPage('Upgrade')} className="mb-5 rounded-xl border border-blue-500/30 bg-blue-600/10 p-4 text-left transition hover:bg-blue-600/20">
             <Sparkles size={20} className="mb-2 text-blue-400" />
-            <p className="text-sm font-semibold">Upgrade to Pro</p>
-            <p className="mt-1 text-xs text-slate-400">Explore more features.</p>
+            <p className="text-sm font-semibold">{t('Upgrade to Pro')}</p>
+            <p className="mt-1 text-xs text-slate-400">{t('Explore more features.')}</p>
           </button>
         )}
 
@@ -3278,9 +3658,9 @@ function App() {
           </div>
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-semibold">{currentUser.name}</p>
-            <p className="truncate text-xs text-slate-400">{role}</p>
+            <p className="truncate text-xs text-slate-400">{t(role)}</p>
           </div>
-          <button onClick={handleSignOut} title="Sign out" className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-white">
+          <button onClick={handleSignOut} title={t('Sign Out')} className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-white">
             <LogOut size={17} />
           </button>
         </div>
@@ -3292,11 +3672,23 @@ function App() {
             <div className="rounded-lg bg-blue-600 p-2 text-white lg:hidden"><Boxes size={20} /></div>
             <div className="min-w-0">
               <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">{storeName}</p>
-              <p className="text-xs text-slate-500 dark:text-slate-400">{allowedPages.includes(page) ? page : 'Dashboard'}</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">{t(allowedPages.includes(page) ? page : 'Dashboard')}</p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 sm:gap-4">
+            <label className="sr-only" htmlFor="app-language">{t("Language")}</label>
+            <select
+              id="app-language"
+              value={language}
+              onChange={event => setLanguage(event.target.value as LanguageCode)}
+              className="max-w-28 rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs text-slate-700 outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white sm:max-w-36 sm:text-sm"
+              title={t("Language")}
+            >
+              {languages.map(entry => (
+                <option key={entry.code} value={entry.code}>{entry.nativeName}</option>
+              ))}
+            </select>
             <button onClick={() => setDark(!dark)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800" title="Toggle theme">
               {dark ? <Sun size={19} /> : <Moon size={19} />}
             </button>
@@ -3386,13 +3778,13 @@ function App() {
 
             <div className="hidden text-right sm:block">
               <p className="text-xs font-semibold text-slate-800 dark:text-white">{currentUser.name}</p>
-              <p className="text-xs text-slate-500">{role}</p>
+              <p className="text-xs text-slate-500">{t(role)}</p>
             </div>
             <div className="flex h-9 w-9 items-center justify-center rounded-full bg-blue-100 text-xs font-bold text-blue-700 dark:bg-blue-950 dark:text-blue-300">
               {currentUser.name.slice(0, 2).toUpperCase()}
             </div>
             <button onClick={handleSignOut} className="hidden items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50 sm:inline-flex dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800">
-              <LogOut size={16} /> Sign Out
+              <LogOut size={16} /> {t('Sign Out')}
             </button>
           </div>
         </header>
@@ -3403,7 +3795,7 @@ function App() {
             className="border-b border-amber-300 bg-amber-50 px-4 py-3 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
           >
             <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-2 text-sm">
-              <strong className="font-bold">PRESENTATION DEMO ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â SAMPLE DATA</strong>
+              <strong className="font-bold">PRESENTATION DEMO ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â SAMPLE DATA</strong>
               <span>
                 Changes are stored in this browser only and do not affect the live database.
               </span>
@@ -3415,13 +3807,13 @@ function App() {
           <div className="flex gap-2 overflow-x-auto pb-1">
             {visibleNavigation.map(({ name, icon: Icon }) => (
               <button key={name} onClick={() => setPage(name)} className={`flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold ${page === name ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}`}>
-                <Icon size={15} /> {name}
+                <Icon size={15} /> {t(name)}
               </button>
             ))}
             {canUpgrade && (
-              <button onClick={() => setPage('Upgrade')} className="shrink-0 rounded-lg bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 dark:bg-blue-950 dark:text-blue-300">Upgrade</button>
+              <button onClick={() => setPage('Upgrade')} className="shrink-0 rounded-lg bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 dark:bg-blue-950 dark:text-blue-300">{t('Upgrade')}</button>
             )}
-            <button onClick={handleSignOut} className="shrink-0 rounded-lg bg-red-50 px-3 py-2 text-xs font-semibold text-red-600 dark:bg-red-950">Sign Out</button>
+            <button onClick={handleSignOut} className="shrink-0 rounded-lg bg-red-50 px-3 py-2 text-xs font-semibold text-red-600 dark:bg-red-950">{t('Sign Out')}</button>
           </div>
         </div>
 
@@ -3449,7 +3841,7 @@ function App() {
               <div>
                 <label className={labelClass}>SKU</label>
                 <input className={inputClass} value={itemForm.sku} onChange={event => setItemForm({ ...itemForm, sku: event.target.value })} placeholder="TD-009" required />
-                <Suspense fallback={<p className="text-xs text-slate-400">Loading barcode preview...</p>}><BarcodePreview value={itemForm.sku} /></Suspense>
+                <Suspense fallback={<p className="text-xs text-slate-400">Loading barcode preview...</p>}><BarcodePreview value={itemForm.sku} language={language} /></Suspense>
               </div>
               <div>
                 <label className={labelClass}>Category</label>
@@ -3494,7 +3886,7 @@ function App() {
                 <input type="number" min="0" className={inputClass} value={itemForm.quantity} onChange={event => setItemForm({ ...itemForm, quantity: event.target.value })} required />
               </div>
               <div>
-                <label className={labelClass}>Minimum Stock</label>
+                <label className={labelClass}>Threshold</label>
                 <input type="number" min="0" className={inputClass} value={itemForm.minimum} onChange={event => setItemForm({ ...itemForm, minimum: event.target.value })} required />
               </div>
               <div>

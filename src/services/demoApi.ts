@@ -242,15 +242,41 @@ export async function demoRequest<T = unknown>(path: string, options: RequestIni
   } else if (route === '/users/me' && method === 'PATCH') {
     if (!data.user) throw new Error('You are not signed in.')
 
+    const accountIndex = data.accounts.findIndex(
+      item => String(item.id) === String(data.user?.id)
+    )
+
+    if (accountIndex < 0) {
+      throw new Error('Your demo account could not be found.')
+    }
+
+    const currentAccount = data.accounts[accountIndex]
+    const email = body.email === undefined
+      ? String(currentAccount.email)
+      : String(body.email).trim().toLowerCase()
+
+    if (data.accounts.some(
+      (item, index) =>
+        index !== accountIndex &&
+        String(item.email).toLowerCase() === email
+    )) {
+      throw new Error('An account with this email already exists.')
+    }
+
     const updates: Record<string, unknown> = {}
 
     if (body.firstName !== undefined) updates.firstName = body.firstName
     if (body.lastName !== undefined) updates.lastName = body.lastName
-    if (body.email !== undefined) updates.email = body.email
-    if (body.password !== undefined) updates.password = body.password
+    if (body.email !== undefined) updates.email = email
+    if (body.password !== undefined && body.password !== '') {
+      updates.password = body.password
+    }
 
-    data.user = { ...data.user, ...updates }
-    result = data.user
+    data.accounts[accountIndex] = { ...currentAccount, ...updates }
+
+    const { password: _password, ...safeAccount } = data.accounts[accountIndex]
+    data.user = safeAccount
+    result = safeAccount
   } else if (route === '/users/me' && method === 'DELETE') {
     result = { message: 'Demo account operation completed.' }
   } else if (route === '/categories' && method === 'GET') {

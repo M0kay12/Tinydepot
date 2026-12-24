@@ -1,12 +1,15 @@
-﻿import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { BrowserMultiFormatReader } from '@zxing/browser'
+import { translate, type LanguageCode } from '../i18n'
 
 type BarcodeScannerProps = {
   onDetected: (value: string) => void
   onClose: () => void
+  language: LanguageCode
 }
 
-export function BarcodeScanner({ onDetected, onClose }: BarcodeScannerProps) {
+export function BarcodeScanner({ onDetected, onClose, language }: BarcodeScannerProps) {
+  const t = (key: string) => translate(language, key)
   const videoRef = useRef<HTMLVideoElement>(null)
   const [error, setError] = useState('')
   const [manualCode, setManualCode] = useState('')
@@ -21,7 +24,7 @@ export function BarcodeScanner({ onDetected, onClose }: BarcodeScannerProps) {
         const devices = await BrowserMultiFormatReader.listVideoInputDevices()
 
         if (devices.length === 0) {
-          setError('No camera was found. Enter the barcode manually instead.')
+          setError(t('No camera was found. Enter the barcode manually instead.'))
           return
         }
 
@@ -44,7 +47,7 @@ export function BarcodeScanner({ onDetected, onClose }: BarcodeScannerProps) {
           controls.stop()
         }
       } catch {
-        setError('Camera access failed. Check camera permissions or enter the barcode manually.')
+        setError(t('Camera access failed. Check camera permissions or enter the barcode manually.'))
       }
     }
 
@@ -64,9 +67,9 @@ export function BarcodeScanner({ onDetected, onClose }: BarcodeScannerProps) {
   return (
     <div className="mb-4 rounded-xl border border-blue-200 bg-blue-50 p-4">
       <div className="mb-3 flex items-center justify-between">
-        <h4 className="font-semibold text-blue-900">Barcode Scanner</h4>
+        <h4 className="font-semibold text-blue-900">{t('Barcode Scanner')}</h4>
         <button type="button" onClick={onClose} className="text-sm text-blue-700">
-          Close
+          {t('Close')}
         </button>
       </div>
 
@@ -89,7 +92,7 @@ export function BarcodeScanner({ onDetected, onClose }: BarcodeScannerProps) {
               submitManualCode()
             }
           }}
-          placeholder="Enter barcode manually"
+          placeholder={t("Enter barcode manually")}
           className="min-w-0 flex-1 rounded-lg border border-gray-300 px-3 py-2"
         />
         <button
@@ -98,7 +101,7 @@ export function BarcodeScanner({ onDetected, onClose }: BarcodeScannerProps) {
           disabled={!manualCode.trim()}
           className="rounded-lg bg-blue-600 px-4 py-2 text-white disabled:opacity-50"
         >
-          Find Item
+          {t('Find Item')}
         </button>
       </div>
     </div>

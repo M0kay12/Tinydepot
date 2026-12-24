@@ -1,11 +1,14 @@
-﻿import { useEffect, useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import JsBarcode from 'jsbarcode'
+import { translate, type LanguageCode } from '../i18n'
 
 type BarcodePreviewProps = {
   value: string
+  language: LanguageCode
 }
 
-export function BarcodePreview({ value }: BarcodePreviewProps) {
+export function BarcodePreview({ value, language }: BarcodePreviewProps) {
+  const t = (key: string) => translate(language, key)
   const svgRef = useRef<SVGSVGElement>(null)
 
   useEffect(() => {
@@ -36,7 +39,7 @@ export function BarcodePreview({ value }: BarcodePreviewProps) {
       <!DOCTYPE html>
       <html>
         <head>
-          <title>Barcode Label</title>
+          <title>${t('Barcode Label')}</title>
           <style>
             body { font-family: Arial, sans-serif; text-align: center; padding: 24px; }
             svg { max-width: 100%; height: auto; }
@@ -56,7 +59,7 @@ export function BarcodePreview({ value }: BarcodePreviewProps) {
 
   return (
     <div className="mt-3 rounded-lg border border-gray-200 bg-white p-3">
-      <p className="mb-2 text-sm font-medium text-gray-700">Barcode Preview</p>
+      <p className="mb-2 text-sm font-medium text-gray-700">{t('Barcode Preview')}</p>
       {value.trim() ? (
         <>
           <svg ref={svgRef} className="mx-auto max-w-full" />
@@ -65,11 +68,11 @@ export function BarcodePreview({ value }: BarcodePreviewProps) {
             onClick={printLabel}
             className="mt-2 rounded-lg border border-blue-600 px-3 py-2 text-sm text-blue-700"
           >
-            Print Barcode Label
+            {t('Print Barcode Label')}
           </button>
         </>
       ) : (
-        <p className="text-sm text-gray-500">Enter a barcode to preview it.</p>
+        <p className="text-sm text-gray-500">{t('Enter a barcode to preview it.')}</p>
       )}
     </div>
   )

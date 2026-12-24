@@ -1,4 +1,5 @@
-﻿import { useState, type FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
+import { languages, translate, type LanguageCode } from '../i18n'
 import { Bot, Send, Sparkles, Trash2, Loader2 } from 'lucide-react'
 
 type InventoryItem = {
@@ -20,6 +21,7 @@ type Message = {
 type Props = {
   items: InventoryItem[]
   dark: boolean
+  language: LanguageCode
 }
 
 const suggestions = [
@@ -29,11 +31,13 @@ const suggestions = [
   'Which products need restocking?'
 ]
 
-export default function AIAssistant({ items, dark }: Props) {
+export default function AIAssistant({ items, dark, language }: Props) {
+  const t = (key: string) => translate(language, key)
+  const languageName = languages.find(entry => entry.code === language)?.name ?? 'English'
   const [messages, setMessages] = useState<Message[]>([
     {
       role: 'assistant',
-      content: 'Hello! I am your TinyDepot AI Assistant, powered by Qwen. I can help you understand your inventory, identify low-stock products and calculate inventory value. What would you like to know?'
+      content: t('Hello! I am your TinyDepot AI Assistant, powered by Qwen. I can help you understand your inventory, identify low-stock products and calculate inventory value. What would you like to know?')
     }
   ])
   const [input, setInput] = useState('')
@@ -49,6 +53,7 @@ export default function AIAssistant({ items, dark }: Props) {
 
   const inventoryContext = `
 You are TinyDepot AI, a helpful inventory assistant for a small business.
+Respond in ${languageName}. Always use the selected language unless the user explicitly asks for another language.
 Answer using the inventory information below. Do not invent products, quantities,
 prices, or business information. If information is unavailable, say so.
 Be clear, practical, and concise. Currency values are stored in TRY.
@@ -62,12 +67,12 @@ Out-of-stock products: ${outOfStock.length}
 
 PRODUCT DETAILS:
 ${items.length === 0 ? 'There are currently no products in the inventory.' : items.map(item =>
-  `Name: ${item.name} | SKU: ${item.sku} | Category: ${item.category} | Quantity: ${item.quantity} | Minimum stock: ${item.minimum} | Selling price: ${item.price} TRY | Cost price: ${item.cost} TRY`
+  `Name: ${item.name} | SKU: ${item.sku} | Category: ${item.category} | Quantity: ${item.quantity} | Threshold: ${item.minimum} | Selling price: ${item.price} TRY | Cost price: ${item.cost} TRY`
 ).join('\n')}
 
 LOW-STOCK PRODUCTS:
 ${lowItems.length === 0 ? 'There are no low-stock products.' : lowItems.map(item =>
-  `${item.name}: ${item.quantity} units remaining (minimum: ${item.minimum})`
+  `${item.name}: ${item.quantity} units remaining (threshold: ${item.minimum})`
 ).join('\n')}
 `
 
@@ -122,7 +127,7 @@ ${lowItems.length === 0 ? 'There are no low-stock products.' : lowItems.map(item
       setError(
         err instanceof Error
           ? err.message
-          : 'Unable to connect to Ollama. Check that Ollama is running.'
+          : t('Unable to connect to Ollama. Check that Ollama is running.')
       )
     } finally {
       setLoading(false)
@@ -146,22 +151,22 @@ ${lowItems.length === 0 ? 'There are no low-stock products.' : lowItems.map(item
             <Sparkles size={25} />
           </div>
           <div className="min-w-0 flex-1">
-            <h2 className="text-xl font-bold">TinyDepot AI Assistant</h2>
+            <h2 className="text-xl font-bold">{t('TinyDepot AI Assistant')}</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Powered locally by Qwen 2.5 · Ollama
+              {t('Powered locally by Qwen 2.5')} · Ollama
             </p>
           </div>
           <span className="rounded-full bg-green-100 px-3 py-1 text-xs font-medium text-green-700 dark:bg-green-950 dark:text-green-300">
-            Local AI
+            {t('Local AI')}
           </span>
         </div>
 
         <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
           {[
-            { label: 'Products', value: items.length },
-            { label: 'Total units', value: totalUnits },
-            { label: 'Low stock', value: lowItems.length },
-            { label: 'Out of stock', value: outOfStock.length }
+            { label: t('Products'), value: items.length },
+            { label: t('Total units'), value: totalUnits },
+            { label: t('Low stock'), value: lowItems.length },
+            { label: t('Out of stock'), value: outOfStock.length }
           ].map(stat => (
             <div key={stat.label} className="rounded-xl bg-slate-50 p-3 dark:bg-slate-800">
               <p className="text-xs text-slate-500 dark:text-slate-400">{stat.label}</p>
@@ -196,14 +201,14 @@ ${lowItems.length === 0 ? 'There are no low-stock products.' : lowItems.map(item
           {loading && (
             <div className="flex items-center gap-2 text-sm text-slate-500">
               <Loader2 size={17} className="animate-spin" />
-              Qwen is thinking...
+              {t('Qwen is thinking...')}
             </div>
           )}
 
           {error && (
             <div className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
               {error}
-              <p className="mt-1 text-xs">Make sure Ollama is running on your computer.</p>
+              <p className="mt-1 text-xs">{t('Make sure Ollama is running on your computer.')}</p>
             </div>
           )}
         </div>
@@ -218,7 +223,7 @@ ${lowItems.length === 0 ? 'There are no low-stock products.' : lowItems.map(item
                 void sendMessage(input)
               }
             }}
-            placeholder="Ask something about your inventory..."
+            placeholder={t('Ask something about your inventory...')}
             rows={2}
             disabled={loading}
             className={`min-w-0 flex-1 resize-none rounded-xl border px-4 py-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 dark:focus:ring-blue-950 ${
@@ -231,7 +236,7 @@ ${lowItems.length === 0 ? 'There are no low-stock products.' : lowItems.map(item
             type="submit"
             disabled={loading || !input.trim()}
             className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-            aria-label="Send message"
+            aria-label={t('Send message')}
           >
             <Send size={18} />
           </button>
@@ -239,28 +244,28 @@ ${lowItems.length === 0 ? 'There are no low-stock products.' : lowItems.map(item
 
         <div className="mt-3 flex items-center justify-between">
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Enter to send · Shift + Enter for a new line
+            {t('Enter to send · Shift + Enter for a new line')}
           </p>
           <button
             type="button"
             onClick={() => {
               setMessages([{
                 role: 'assistant',
-                content: 'Conversation cleared. What would you like to know about your inventory?'
+                content: t('Conversation cleared. What would you like to know about your inventory?')
               }])
               setError('')
             }}
             disabled={loading}
             className="flex items-center gap-1 text-xs text-slate-500 hover:text-red-600 disabled:opacity-50"
           >
-            <Trash2 size={14} /> Clear chat
+            <Trash2 size={14} /> {t('Clear chat')}
           </button>
         </div>
       </div>
 
       <div>
         <h3 className="mb-3 text-sm font-semibold text-slate-700 dark:text-slate-200">
-          Suggested questions
+          {t('Suggested questions')}
         </h3>
         <div className="grid gap-2 sm:grid-cols-2">
           {suggestions.map(question => (
@@ -276,7 +281,7 @@ ${lowItems.length === 0 ? 'There are no low-stock products.' : lowItems.map(item
               }`}
             >
               <Sparkles size={16} className="shrink-0 text-blue-600" />
-              {question}
+              {t(question)}
             </button>
           ))}
         </div>
